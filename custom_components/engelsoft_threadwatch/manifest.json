@@ -1,0 +1,20 @@
+{
+  "domain": "engelsoft_threadwatch",
+  "name": "Engelsoft ThreadWatch",
+  "version": "0.1.22",
+  "config_flow": true,
+  "dependencies": [
+    "zeroconf",
+    "frontend",
+    "http",
+    "websocket_api",
+    "persistent_notification"
+  ],
+  "iot_class": "local_polling",
+  "integration_type": "service",
+  "codeowners": [
+    "@engelsofta"
+  ],
+  "documentation": "https://github.com/engelsofta/engelsoft-threadwatch",
+  "requirements": []
+}
