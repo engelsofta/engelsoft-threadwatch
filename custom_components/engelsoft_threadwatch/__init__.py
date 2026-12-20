@@ -7,9 +7,11 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import callback
+from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN, PANEL, PLATFORMS, TITLE, VERSION
 from .coordinator import ThreadWatchCoordinator
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
 
 

@@ -31,3 +31,7 @@ For manual installation, copy the folder `custom_components/engelsoft_threadwatc
 The map uses the diagnostics your devices expose. A neighbor link shows radio reachability. Highlighted paths are inferred from reported data and may differ from actual packet routes. Gaps indicate missing evidence.
 
 [Changelog](https://github.com/engelsofta/engelsoft-threadwatch/blob/main/CHANGELOG.md) · [Report an issue](https://github.com/engelsofta/engelsoft-threadwatch/issues)
+
+## License
+
+Copyright 2026 engelsofta. Licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only).

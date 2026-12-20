@@ -1,6 +1,5 @@
 {
   "config": {
-    "title": "Engelsoft ThreadWatch",
     "step": {
       "user": {
         "title": "Set up ThreadWatch",
