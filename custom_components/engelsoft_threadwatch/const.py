@@ -1,7 +1,7 @@
 """ThreadWatch constants."""
 DOMAIN = "engelsoft_threadwatch"
 TITLE = "Engelsoft ThreadWatch"
-VERSION = "0.1.22"
+VERSION = "0.1.23"
 PANEL = "engelsoft-threadwatch"
 PLATFORMS = ["sensor", "binary_sensor"]
 DEFAULTS = {

@@ -1,4 +1,4 @@
-import "./dashboard.js?v=0.1.22";
+import "./dashboard.js?v=0.1.23";
 class ThreadWatchPanel extends HTMLElement {
   constructor(){super();this.attachShadow({mode:"open"});this._loading=false;}
   connectedCallback(){

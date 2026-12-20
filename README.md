@@ -1,3 +1,5 @@
+<img src="custom_components/engelsoft_threadwatch/brand/icon.png" width="72" alt="ThreadWatch">
+
 # Engelsoft ThreadWatch
 
 **Finally, a clear view of your Thread network. Less guesswork, more mesh.**
@@ -10,7 +12,9 @@ Select a Matter device in Home Assistant to see its Thread parent, inspect radio
 
 ## Installation
 
-1. In HACS, open **Custom repositories** and add `https://github.com/engelsofta/engelsoft-threadwatch` as an **Integration**. Download **Engelsoft ThreadWatch**.
+[![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=engelsofta&repository=engelsoft-threadwatch&category=integration)
+
+1. Open the link above in Home Assistant 2026.11 or later. If prompted, add the custom repository and install **Engelsoft ThreadWatch**. On earlier versions with HACS, add `https://github.com/engelsofta/engelsoft-threadwatch` under **Custom repositories** as an **Integration**.
 2. Restart Home Assistant.
 3. Go to **Settings → Devices & services → Add integration** and select **Engelsoft ThreadWatch**. Leave the optional token blank for standalone use.
 4. Open **ThreadWatch** in the sidebar with an administrator account.

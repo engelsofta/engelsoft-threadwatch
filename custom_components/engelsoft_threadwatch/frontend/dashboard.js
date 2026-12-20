@@ -1,5 +1,5 @@
 /** ThreadWatch shared UI -- local data only, no CDN. */
-import {bestPath, connectionChanges, drawTopology, focusPath, linkTitle, reportedConnections, topology} from "./mesh.js?v=0.1.22";
+import {bestPath, connectionChanges, drawTopology, focusPath, linkTitle, reportedConnections, topology} from "./mesh.js?v=0.1.23";
 const esc = value => String(value ?? "–").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const stamp = value => value ? new Date(value).toLocaleString("de-DE", {dateStyle:"short", timeStyle:"medium"}) : "–";
 const val = value => value === null || value === undefined ? "–" : esc(value);
