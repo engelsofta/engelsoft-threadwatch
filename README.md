@@ -10,20 +10,24 @@ Select a Matter device in Home Assistant to see its Thread parent, inspect radio
 
 *Anonymized illustration based on the dashboard.*
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=engelsofta&repository=engelsoft-threadwatch&category=integration)
 
-1. Open the link above in Home Assistant 2026.11 or later. If prompted, add the custom repository and install **Engelsoft ThreadWatch**. On earlier versions with HACS, add `https://github.com/engelsofta/engelsoft-threadwatch` under **Custom repositories** as an **Integration**.
-2. Restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration** and select **Engelsoft ThreadWatch**. Leave the optional token blank for standalone use.
-4. Open **ThreadWatch** in the sidebar with an administrator account.
+Open the link above in Home Assistant 2026.11 or later. If prompted, add ThreadWatch as a custom repository, then select **Install**. The built-in Marketplace is under **Settings → Marketplace**.
 
-For manual installation, copy `custom_components/engelsoft_threadwatch` into your Home Assistant `config/custom_components/` directory, then follow steps 2–4.
+For manual installation, copy the folder `custom_components/engelsoft_threadwatch` into `config/custom_components/`.
+<!-- ha-marketplace:exclude-end -->
+
+## After installation
+
+1. Restart Home Assistant and make sure your devices are set up in the Matter integration.
+2. Go to **Settings → Devices & services → Add integration** and select **Engelsoft ThreadWatch**.
+3. Leave the optional token blank for standalone use. Open **ThreadWatch** in the sidebar with an administrator account.
 
 ## Reading the map
 
-Set up your devices in Home Assistant's Matter integration first. The map uses the diagnostics your devices expose. A neighbor link shows radio reachability. Highlighted paths are inferred from reported data and may differ from actual packet routes. Gaps indicate missing evidence.
+The map uses the diagnostics your devices expose. A neighbor link shows radio reachability. Highlighted paths are inferred from reported data and may differ from actual packet routes. Gaps indicate missing evidence.
 
-[Changelog](CHANGELOG.md)
-
+[Changelog](https://github.com/engelsofta/engelsoft-threadwatch/blob/main/CHANGELOG.md) · [Report an issue](https://github.com/engelsofta/engelsoft-threadwatch/issues)
