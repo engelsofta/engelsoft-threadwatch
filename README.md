@@ -2,6 +2,13 @@
 
 # Engelsoft ThreadWatch
 
+<!-- ha-marketplace:exclude-start -->
+[![Version](https://img.shields.io/github/v/release/engelsofta/engelsoft-threadwatch?label=Version&color=b99745)](https://github.com/engelsofta/engelsoft-threadwatch/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/engelsofta/engelsoft-threadwatch/total?label=Downloads&color=b99745)](https://github.com/engelsofta/engelsoft-threadwatch/releases)
+[![Home Assistant Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-65a9dc?logo=homeassistant&logoColor=white)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=engelsofta&repository=engelsoft-threadwatch&category=integration)
+[![Hassfest and HACS](https://img.shields.io/github/actions/workflow/status/engelsofta/engelsoft-threadwatch/validate.yml?branch=main&label=Hassfest%20%2B%20HACS&logo=github)](https://github.com/engelsofta/engelsoft-threadwatch/actions/workflows/validate.yml)
+<!-- ha-marketplace:exclude-end -->
+
 **Finally, a clear view of your Thread network. Less guesswork, more mesh.**
 
 Select a Matter device in Home Assistant to see its Thread parent, inspect radio links and follow reported hops toward a border router. Compare link quality (LQI) and signal strength (RSSI) to find weak spots. A plug can be reachable over Matter even when its Thread router role is inactive, so ThreadWatch shows both states separately.
