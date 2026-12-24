@@ -7,7 +7,7 @@ from .const import DOMAIN, TITLE, VERSION
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([ThreadWatchBinary(entry.runtime_data, entry.entry_id, key) for key in ("problem", "addon")])
+    async_add_entities([ThreadWatchBinary(entry.runtime_data, entry.entry_id, key) for key in ("problem",)])
 
 
 class ThreadWatchBinary(CoordinatorEntity, BinarySensorEntity):
@@ -18,14 +18,12 @@ class ThreadWatchBinary(CoordinatorEntity, BinarySensorEntity):
         super().__init__(coordinator)
         self.key = key
         self._attr_unique_id = f"{entry_id}_{key}"
-        self._attr_name = "Diagnostic problem" if key == "problem" else "Network app connected"
-        self._attr_device_class = BinarySensorDeviceClass.PROBLEM if key == "problem" else BinarySensorDeviceClass.CONNECTIVITY
+        self._attr_name = "Diagnostic problem"
+        self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry_id)}, name=TITLE,
             manufacturer="Engelsoft", model="ThreadWatch", sw_version=VERSION)
 
     @property
     def is_on(self):
         data = self.coordinator.data
-        if self.key == "addon":
-            return None if data["addon_status"] == "disabled" else data["addon_status"] == "connected"
         return any(f["level"] in ("alert", "warning") for f in data["health"]["findings"])

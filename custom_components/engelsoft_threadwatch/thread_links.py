@@ -1,8 +1,13 @@
 """Reconstruct reported Thread links from Matter diagnostic attributes."""
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 from collections import defaultdict
 from base64 import b64decode
+
+_LOGGER = logging.getLogger(__name__)
 
 END_DEVICE_ROLES = {2, 3, 4}
 WEAK_RSSI = -90
@@ -87,6 +92,57 @@ def fallback_sample(attributes, previous):
         return cached, None, previous[2], previous[3]
     return cached, None, None, None
 
+
+async def read_thread_samples(sources, previous, is_reserved, stamp, *, timeout_seconds=7):
+    """Read each available node independently, without starving queued nodes."""
+    nodes = {(client, node.node_id): (node, attrs) for client, node, attrs in sources.values()}
+    device_ids = {(client, node.node_id): device_id for device_id, (client, node, _) in sources.items()}
+    limit = asyncio.Semaphore(4)
+    # Publish a coherent scan, with historical fallback for failed reads.
+    samples = {key: fallback_sample(attrs, previous.get(key))
+               for key, (_, attrs) in nodes.items()}
+    attempted = 0
+    confirmed = 0
+
+    async def read(key, node, attributes):
+        nonlocal attempted, confirmed
+        client, node_id = key
+        if not node.available:
+            return
+        paths = [path for path in ("0/53/1", "0/53/4", "0/53/7", "0/53/8",
+                                   "0/53/9", "0/53/63", "0/53/64") if path in attributes]
+        if not paths:
+            return
+        async with limit:
+            if is_reserved(device_ids[key]) or not node.available:
+                return
+            attempted += 1
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    values = await client.read_attribute(node_id, paths)
+            except Exception as err:
+                _LOGGER.debug("Thread diagnostic read for node %s failed: %s", node_id, type(err).__name__)
+                return
+            if not isinstance(values, dict):
+                return
+            # A route table alone cannot establish an end device's parent.
+            role = values.get("0/53/1", attributes.get("0/53/1"))
+            if role in (2, 3, 4) and not values.get("0/53/7") and "0/53/64" not in values:
+                return
+            if isinstance(values.get("0/53/7"), list) or isinstance(values.get("0/53/8"), list) or (
+                role in (2, 3, 4) and values.get("0/53/64") is not None
+            ):
+                samples[key] = (samples[key][0], time.monotonic(), stamp(), values)
+                confirmed += 1
+
+    if nodes:
+        # Each read has its own timeout, so slow devices cannot starve
+        # later devices in a large mesh. No global batch cutoff.
+        async with asyncio.TaskGroup() as group:
+            for key, source in nodes.items():
+                group.create_task(read(key, *source))
+
+    return samples, {"attempted": attempted, "confirmed": confirmed}
 
 def current_report(attributes, reading, now):
     """Use a direct sample only while HA's diagnostic snapshot is unchanged."""

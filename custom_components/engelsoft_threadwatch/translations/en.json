@@ -3,10 +3,8 @@
     "step": {
       "user": {
         "title": "Set up ThreadWatch",
-        "description": "The integration works without the optional Network app. Enter its token only if installed. Channel lists are optional, comma-separated (Wi-Fi 1–13; Thread/Zigbee 11–26).",
+        "description": "Channel lists are optional, comma-separated (Wi-Fi 1-13; Thread/Zigbee 11-26).",
         "data": {
-          "addon_url": "Network app loopback URL",
-          "addon_token": "Network app API token (optional)",
           "wifi_channels": "2.4 GHz Wi-Fi channels",
           "thread_channels": "Thread channels",
           "zigbee_channels": "Zigbee channels",
@@ -15,8 +13,6 @@
       }
     },
     "error": {
-      "invalid_url": "Use http://127.0.0.1:PORT (no path).",
-      "invalid_token": "Use at least 32 non-whitespace ASCII characters.",
       "invalid_channels": "Enter valid comma-separated channels."
     },
     "abort": {
@@ -27,10 +23,8 @@
     "step": {
       "init": {
         "title": "Set up ThreadWatch",
-        "description": "The integration works without the optional Network app. Enter its token only if installed. Channel lists are optional, comma-separated (Wi-Fi 1–13; Thread/Zigbee 11–26).",
+        "description": "Channel lists are optional, comma-separated (Wi-Fi 1-13; Thread/Zigbee 11-26).",
         "data": {
-          "addon_url": "Network app loopback URL",
-          "addon_token": "Network app API token (optional)",
           "wifi_channels": "2.4 GHz Wi-Fi channels",
           "thread_channels": "Thread channels",
           "zigbee_channels": "Zigbee channels",
@@ -39,8 +33,6 @@
       }
     },
     "error": {
-      "invalid_url": "Use http://127.0.0.1:PORT (no path).",
-      "invalid_token": "Use at least 32 non-whitespace ASCII characters.",
       "invalid_channels": "Enter valid comma-separated channels."
     }
   }

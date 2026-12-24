@@ -1,10 +1,11 @@
+import {tr, locale} from "./i18n.js?v=0.1.45";
 /** Layout and drawing for the observed Thread topology. */
 function radioKey(network, address) {
   return network && address ? `radio:${network}:${address}`.toLowerCase() : null;
 }
 
 const observationOrder = {neighbor: 0, established: 1, route: 2, parent: 3};
-const kinds={parent:"Parent",neighbor:"Funknachbar",established:"Direktlink etabliert",route:"Gemeldeter Next Hop"};
+const kinds=()=>({parent:"Parent",neighbor:tr("Funknachbar","Radio neighbor"),established:tr("Direktlink","Direct link"),route:tr("Gemeldeter Next Hop","Reported next hop")});
 
 function radioLines(edges) {
   const lines=[];
@@ -46,7 +47,19 @@ export function bestPath(thread) {
   return {quality,alternative:weakSegment&&["good","medium"].includes(quality)};
 }
 
-export function topology(devices, includeNeighbors, services = [], width = 1112, visible = null) {
+export function routerState(device){
+  const t=device.thread;
+  if(device.status==="offline")return ["Offline","bad",tr("Gerät nicht erreichbar","Device unavailable")];
+  if(t?.read_at&&!t.unconfirmed){
+    if(t.role_confirmed&&[5,6].includes(t.role))
+      return [tr("Aktiv","Active"),"good",tr("Routerrolle direkt ausgelesen","Router role read directly")];
+    if(device.router_capable&&t.end_role_confirmed&&[2,3,4].includes(t.role))
+      return ["Standby","warn",tr("Aktuell Endgerät","Currently an end device")];
+  }
+  return [tr("Unbestätigt","Unconfirmed"),"muted",tr("Keine aktuelle Rollenbestätigung","No current role confirmation")];
+}
+
+export function topology(devices, includeNeighbors, services = [], width = 1112, visible = null, zoom = 1) {
   const nodes = new Map();
   const edges = new Map();
   const paths = [];
@@ -126,8 +139,38 @@ export function topology(devices, includeNeighbors, services = [], width = 1112,
     const key = radioKey(service.metadata?.xp,service.metadata?.xa) || `service:${service.id}`;
     const existing = nodes.get(key);
     nodes.set(key,{...existing,key,label:existing?.device?.name ?? service.name,column:2,
-      discoveryOnly:!existing,network:service.metadata?.nn,
+      service,discoveryOnly:!existing,network:service.metadata?.nn,
       host:service.host?.trim().replace(/[.]$/, "") || existing?.host});
+  }
+  // Evaluate complete, confirmed path suffixes before filtering the view.
+  const exits = new Map();
+  for (const {keys,complete} of paths) {
+    if (!complete || nodes.get(keys.at(-1))?.column !== 2 ||
+        new Set(keys).size !== keys.length) continue;
+    const report = nodes.get(keys[0])?.device?.thread;
+    if (!report?.read_at || report.unconfirmed) continue;
+    for (let i=keys.length-2; i>=0; i--) {
+      const from=keys[i], to=keys[i+1];
+      const hop=edges.get(from+">"+to);
+      if (!hop || hop.unconfirmed || !["good","medium"].includes(hop.quality) ||
+          !["parent","route"].includes(hop.kind)) break;
+      if (!exits.has(from)) exits.set(from,new Set());
+      exits.get(from).add(to);
+    }
+  }
+  // An established one-hop link ends at the border, even when that
+  // router does not publish its own routing table.
+  const directBorder = new Set();
+  for (const [key,node] of nodes) {
+    const report=node.device?.thread;
+    if (node.column!==1 || !report?.read_at || report.unconfirmed ||
+        node.device.status==="offline") continue;
+    for (const link of report.links) {
+      if (link.router==null || !link.established || link.unconfirmed ||
+          !["good","medium"].includes(link.quality)) continue;
+      const peer=routerKey(node.device,link.router);
+      if (nodes.get(peer)?.column===2) directBorder.add(key);
+    }
   }
   if (visible) {
     for(const key of nodes.keys()) if(!visible.has(key)) nodes.delete(key);
@@ -144,12 +187,15 @@ export function topology(devices, includeNeighbors, services = [], width = 1112,
   }
   const direct = columns[0].filter(node=>parents.get(node.key)?.column===2);
   const other = columns[0].filter(node=>parents.get(node.key)?.column!==2);
-  width=Math.max(1200,width);
+  // Scale positions only. Preserve room for fixed-size cards and link labels.
+  const baseWidth=Math.max(1200,width);
+  width=Math.round(zoom>=1?baseWidth*zoom:1080+(baseWidth-1080)*(zoom-.5)*2);
+  const pitch=Math.round(zoom>=1?102*zoom:92+20*(zoom-.5));
   const centers = [Math.round(width*.14), Math.round(width/2), width-Math.round(width*.14)];
   const place = (node,row) => {
-    node.dual=Boolean(node.device && node.column===1 && (node.device.thread?.router!=null || [5,6].includes(node.device.thread?.role)));
+    node.dual=Boolean(node.device && node.column!==2 && (node.device.router_capable || node.device.thread?.router!=null || [5,6].includes(node.device.thread?.role)));
     node.x = centers[node.column];
-    node.y = 82 + row*102;
+    node.y = 82 + row*pitch;
   };
   let row = 0;
   const positionGroup = (target, children) => {
@@ -170,18 +216,30 @@ export function topology(devices, includeNeighbors, services = [], width = 1112,
   const occupied = new Set(other.filter(node=>parents.has(node.key)).map(node=>node.y));
   let left = routerStart;
   for (const node of other.filter(node=>!parents.has(node.key))) {
-    while (occupied.has(82+left*102)) left++;
+    while (occupied.has(82+left*pitch)) left++;
     place(node,left++);
   }
   remainingBorders.forEach((node,index)=>place(node,routerStart+index));
-  const height = 64+102*Math.max(1,row,left,routerStart+remainingBorders.length);
+  const height = 64+pitch*Math.max(1,row,left,routerStart+remainingBorders.length);
   const weakPaths = new Set();
   for (const node of nodes.values()) {
     if (node.device?.thread && node.column!==2 && bestPath(node.device.thread).quality==="weak")
       weakPaths.add(node.key);
   }
   for(const edge of edges.values()) edge.onWeakPath=edge.quality==="weak" && ["parent","route"].includes(edge.kind);
-  const graph={nodes, edges, lines:radioLines(edges), paths, weakPaths, height, width,centers,columns};
+  const graph={nodes, edges, lines:radioLines(edges), paths, weakPaths, height, width,baseWidth,pitch,centers,columns};
+  for (const line of graph.lines) {
+    // Both reported directions share one stroke. Never hide a required hop.
+    const routing=line.directions.filter(d=>["parent","route"].includes(d.kind));
+    const affected=routing.length ? routing : line.directions.filter(d=>d.kind==="established");
+    const independent=directBorder.has(line.from) && directBorder.has(line.to);
+    const directHop=["good","medium"].includes(line.quality) && routing.some(d=>d.kind==="route" && nodes.get(d.to)?.column===2);
+    line.redundant=!directHop && affected.length>0 && affected.every(d=>
+      !d.unconfirmed && !nodes.get(d.from)?.device?.thread?.unconfirmed &&
+      (independent || [...(exits.get(d.from) || [])].some(next=>next!==d.to)));
+    line.dash=line.kind==="neighbor" ? [2,6] : line.redundant ? [8,4] : [];
+    if (line.redundant) line.onWeakPath=false;
+  }
   layoutBadges(graph);
   return graph;
 }
@@ -215,6 +273,21 @@ export function focusPath(graph, selected) {
   if (!edges.size) {
     for (const edge of graph.edges.values()) {
       if (edge.from===selected || edge.to===selected) add(edge);
+    }
+  }
+  if(graph.nodes.get(selected)?.column>0){
+    // Highlight the reported paths through this router, including their children.
+    const upstream=new Set([selected]);
+    for(const path of graph.paths){
+      const index=path.keys.indexOf(selected);
+      if(index<1)continue;
+      for(let i=0;i<index;i++){
+        upstream.add(path.keys[i]);
+        add(graph.edges.get(path.keys[i]+">"+path.keys[i+1]));
+      }
+    }
+    for(const edge of graph.edges.values()){
+      if(edge.kind==="parent"&&upstream.has(edge.to))add(edge);
     }
   }
   return {nodes,edges,routes};
@@ -303,7 +376,7 @@ function layoutBadges(graph) {
     edge.curve={first,second,point};
     const rssi=edge.last_rssi??edge.rssi;
     const historical=edge.directions.some(d=>graph.nodes.get(d.from)?.device?.thread?.unconfirmed);
-    const text=edge.lqi==null && rssi==null ? "Keine Messwerte" :
+    const text=edge.lqi==null && rssi==null ? tr("Keine Messwerte","No measurements") :
       `LQI ${edge.lqi??"—"} · ${rssi??"—"} dBm`;
     const details=[];
     const name=node=>[node.label,node.device?.area].filter(Boolean).join(" · ");
@@ -311,23 +384,25 @@ function layoutBadges(graph) {
       const source=graph.nodes.get(direction.from);
       const peer=graph.nodes.get(direction.to);
       if(details.length)details.push("");
-      details.push(name(source)+" → "+name(peer),kinds[direction.kind]);
-      if(direction.established && direction.kind!=="established")details.push(kinds.established);
+      details.push(name(source)+" → "+name(peer),kinds()[direction.kind]);
+      if(direction.established && direction.kind!=="established")details.push(kinds().established);
       const value=direction.last_rssi??direction.rssi;
-      details.push("Empfang bei "+name(source)+": LQI "+(direction.lqi??"—")+" · "+(value==null?"RSSI unbekannt":value+" dBm"));
-      if(direction.last_rssi!=null && direction.rssi!=null)details.push("Durchschnitt: "+direction.rssi+" dBm");
-      if(direction.age!=null)details.push("Letzter Frame beim Auslesen vor "+direction.age+" s");
-      if(source.device?.thread?.unconfirmed)details.push("Zuletzt bekannt, aktuell unbestätigt");
+      details.push(tr("Empfang bei ","Reception at ")+name(source)+": LQI "+(direction.lqi??"—")+" · "+(value==null?tr("RSSI unbekannt","RSSI unknown"):value+" dBm"));
+      if(direction.last_rssi!=null && direction.rssi!=null)details.push(tr("Durchschnitt: ","Average: ")+direction.rssi+" dBm");
+      if(direction.age!=null)details.push(tr("Letzter Frame beim Auslesen vor ","Last frame before reading: ")+direction.age+" s");
+      if(source.device?.thread?.unconfirmed)details.push(tr("Zuletzt bekannt, aktuell unbestätigt","Last known, currently unconfirmed"));
       if(source.device?.thread)details.push(source.device.thread.read_at?
-        "Ausgelesen: "+new Date(source.device.thread.read_at).toLocaleString("de-DE"):"Matter-Cache");
+        tr("Ausgelesen: ","Read: ")+new Date(source.device.thread.read_at).toLocaleString(locale()):tr("Matter-Cache","Matter cache"));
     }
-    edge.badge={x,y,text:historical?"◷ "+text:text,title:details.join("\n")};
+    if (edge.redundant) details.push(tr("Redundante Route · Alternativpfad zum Border Router vorhanden","Redundant route · Alternative path to border router available"));
+    const caption=historical?"◷ "+text:text;
+    edge.badge={x,y,text:caption,width:historical?94:84,title:details.join("\n")};
   }
 }
 
 export function linkTitle(graph,x,y) {
   const edges=graph.lines;
-  const badge=edges.find(({badge:b})=>Math.abs(x-b.x)<=65 && Math.abs(y-b.y)<=10);
+  const badge=edges.find(({badge:b})=>Math.abs(x-b.x)<=b.width/2 && Math.abs(y-b.y)<=9);
   if(badge)return badge.badge.title;
   let nearest=6;
   let title="";
@@ -360,7 +435,7 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
   ctx.setTransform(scale,0,0,scale,0,0);
   ctx.clearRect(0,0,graph.width,graph.height);
   const style = getComputedStyle(canvas);
-  const colors = Object.fromEntries(["good","warn","bad","muted","accent","panel","text"]
+  const colors = Object.fromEntries(["good","warn","bad","redundant","muted","accent","panel","text","mesh-link-muted","mesh-badge","mesh-badge-text","mesh-badge-border"]
     .map(name => [name,style.getPropertyValue(`--${name}`).trim()]));
   const labels = [];
   let animate = false;
@@ -373,23 +448,23 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
     const progress = (now - Math.max(...edge.directions.map(d=>changes.get(d.key)??-Infinity))) / 3000;
     const changing = progress >= 0 && progress < 1;
     animate ||= changing && !reducedMotion;
-    const color = colors[edge.quality==="good"?"good":edge.quality==="medium"?"warn":edge.quality==="weak"?"bad":"muted"];
+    const color = edge.redundant && edge.quality==="weak" ? colors.redundant : colors[edge.quality==="good"?"good":edge.quality==="medium"?"warn":edge.quality==="weak"?"bad":"mesh-link-muted"];
     ctx.save();
     ctx.globalAlpha = active || changing ? 1 : selected ? .13 : edge.kind==="neighbor" ? .48 : .82;
     ctx.strokeStyle = changing ? colors.accent : color;
-    ctx.lineWidth = changing ? 3 : edge.kind==="neighbor" ? 1.4 : 2;
+    ctx.lineWidth = changing ? 2.5 : edge.kind==="neighbor" ? 1.1 : 1.5;
     if (!selected && edge.onWeakPath) {
       ctx.globalAlpha=1;
-      ctx.lineWidth=edge.quality==="weak"?4:2.6;
+      ctx.lineWidth=edge.quality==="weak"?2.8:2.2;
       ctx.shadowColor=colors.bad;
-      ctx.shadowBlur=edge.quality==="weak"?12:5;
+      ctx.shadowBlur=edge.quality==="weak"?6:4;
     }
     if (active) {
-      ctx.lineWidth=3.5;
+      ctx.lineWidth=2.5;
       ctx.shadowColor=color;
-      ctx.shadowBlur=8;
+      ctx.shadowBlur=5;
     }
-    ctx.setLineDash(edge.kind==="neighbor" ? [2,6] : edge.kind==="established" ? [8,4] : []);
+    ctx.setLineDash(edge.dash);
     ctx.beginPath();
     ctx.moveTo(first[0],first[1]);
     ctx.bezierCurveTo(...first.slice(2));
@@ -405,9 +480,9 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
       ctx.rotate(Math.atan2(y-py,x-px));
       ctx.fillStyle=ctx.strokeStyle;
       ctx.beginPath();
-      ctx.moveTo(4,0);
-      ctx.lineTo(-5,-4);
-      ctx.lineTo(-5,4);
+      ctx.moveTo(3,0);
+      ctx.lineTo(-4,-3);
+      ctx.lineTo(-4,3);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -427,27 +502,36 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
     ctx.fillStyle=color;
     for(const [px,py] of [point(0),point(1)]){
       ctx.beginPath();
-      ctx.arc(px,py,3.2,0,Math.PI*2);
+      ctx.arc(px,py,2,0,Math.PI*2);
       ctx.fill();
     }
     labels.push({edge,x,y,color,active});
     ctx.restore();
   }
-  ctx.font = "11px system-ui";
+  ctx.font = "10.5px system-ui";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const {edge,x,y,color,active} of labels) {
-    ctx.fillStyle = colors.panel;
+    const w=edge.badge.width;
+    ctx.fillStyle = colors["mesh-badge"];
     ctx.beginPath();
-    ctx.roundRect(x-65,y-10,130,20,6);
+    ctx.roundRect(x-w/2,y-9,w,18,8);
     ctx.fill();
-    ctx.globalAlpha=active?1:.38;
-    ctx.strokeStyle=color;
+    ctx.globalAlpha=active?1:.75;
+    ctx.strokeStyle=active?color:colors["mesh-badge-border"];
     ctx.lineWidth=1;
     ctx.stroke();
     ctx.globalAlpha=selected && !active ? .52 : 1;
     ctx.fillStyle = color;
-    ctx.fillText(edge.badge.text,x,y,122);
+    const level=edge.lqi, value=edge.last_rssi??edge.rssi;
+    const alpha=ctx.globalAlpha;
+    for(let i=0;i<3;i++){
+      ctx.globalAlpha=alpha*(level==null||i>=level ? .22 : 1);
+      ctx.fillRect(x-w/2+7+i*4,y+4-(4+i*3),2.6,4+i*3);
+    }
+    ctx.globalAlpha=alpha;
+    const clock=edge.directions.some(d=>graph.nodes.get(d.from)?.device?.thread?.unconfirmed);
+    ctx.fillText((clock?"◷ ":"")+(value==null?"—":value+" dBm"),x+8,y,w-26);
     ctx.globalAlpha=1;
   }
   return animate;

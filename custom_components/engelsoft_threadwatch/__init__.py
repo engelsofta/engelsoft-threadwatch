@@ -7,8 +7,9 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import callback
-from homeassistant.helpers import config_validation as cv
-from .const import DOMAIN, PANEL, PLATFORMS, TITLE, VERSION
+from homeassistant.helpers import config_validation as cv, entity_registry as er
+from .const import DEFAULTS, DOMAIN, PANEL, PLATFORMS, TITLE, VERSION
+from .timeline import unpack
 from .coordinator import ThreadWatchCoordinator
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -21,8 +22,26 @@ async def async_setup(hass, config):
         StaticPathConfig(f"/{DOMAIN}_static", str(Path(__file__).parent / "frontend"), False)
     ])
     websocket_api.async_register_command(hass, websocket_snapshot)
+    websocket_api.async_register_command(hass, websocket_timeline)
     websocket_api.async_register_command(hass, websocket_refresh)
+    websocket_api.async_register_command(hass, websocket_reserve)
     return True
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/timeline", vol.Optional("time"): str})
+@websocket_api.async_response
+async def websocket_timeline(hass, connection, msg):
+    coordinator = next(iter(hass.data.get(DOMAIN, {}).values()), None)
+    frames = coordinator.frames if coordinator else []
+    if "time" not in msg:
+        connection.send_result(msg["id"], [{"time": f["time"], "kind": f["kind"]} for f in frames])
+        return
+    frame = next((f for f in frames if f["time"] == msg["time"]), None)
+    if not frame:
+        connection.send_error(msg["id"], "not_found", "Frame expired")
+        return
+    connection.send_result(msg["id"], await hass.async_add_executor_job(unpack, frame["payload"]))
 
 
 @websocket_api.require_admin
@@ -34,7 +53,7 @@ def websocket_snapshot(hass, connection, msg):
     if not coordinator or not coordinator.data:
         connection.send_error(msg["id"], "not_ready", "ThreadWatch is not ready")
         return
-    connection.send_result(msg["id"], coordinator.data)
+    connection.send_result(msg["id"], coordinator.panel_snapshot())
 
 
 @websocket_api.require_admin
@@ -45,9 +64,50 @@ async def websocket_refresh(hass, connection, msg):
     if not coordinator:
         connection.send_error(msg["id"], "not_ready", "ThreadWatch is not ready")
         return
-    if await coordinator.async_read_thread_links(automatic=msg.get("automatic", False)):
-        await coordinator.async_refresh()
-    connection.send_result(msg["id"], coordinator.data)
+    # Older panels may still send automatic refresh requests. The scheduler
+    # owns periodic scans now; only explicit manual requests wake it early.
+    if not msg.get("automatic", False):
+        coordinator.async_request_scan()
+    connection.send_result(msg["id"], coordinator.panel_snapshot())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/reserve",
+    vol.Required("device_id"): str,
+    vol.Required("reserve"): bool,
+})
+@websocket_api.async_response
+async def websocket_reserve(hass, connection, msg):
+    coordinator = next(iter(hass.data.get(DOMAIN, {}).values()), None)
+    if not coordinator:
+        connection.send_error(msg["id"], "not_ready", "ThreadWatch is not ready")
+        return
+    try:
+        data = await coordinator.async_set_reserve(msg["device_id"], msg["reserve"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_device", str(err))
+        return
+    connection.send_result(msg["id"], data)
+
+
+async def async_migrate_entry(hass, entry):
+    """Remove obsolete app settings and their entity registry entries."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        obsolete = {f"{entry.entry_id}_{key}" for key in
+                    ("addon", "addon_status", "packet_loss", "prefixes")}
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if entity.platform == DOMAIN and entity.unique_id in obsolete:
+                registry.async_remove(entity.entity_id)
+        hass.config_entries.async_update_entry(
+            entry, version=2,
+            data={key: value for key, value in entry.data.items() if key in DEFAULTS},
+            options={key: value for key, value in entry.options.items() if key in DEFAULTS},
+        )
+    return True
 
 
 async def async_setup_entry(hass, entry):
@@ -73,6 +133,7 @@ async def async_setup_entry(hass, entry):
     except Exception:
         # Monitoring must still work even if the UI API changes.
         _LOGGER.exception("Unable to register ThreadWatch sidebar panel")
+    coordinator.async_start_scanning()
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 

@@ -1,25 +1,26 @@
-"""Passive Matter registry/state monitoring, mDNS, optional host network API."""
+"""Passive Matter registry/state monitoring, mDNS and Thread diagnostics."""
 from __future__ import annotations
 
 import asyncio
 from collections import defaultdict, deque
-from datetime import datetime, timezone, timedelta
-import json
+from datetime import timedelta
 import logging
 import time
 
-from aiohttp import ClientTimeout, ClientError
 from homeassistant.components import persistent_notification, zeroconf
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import callback
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers import floor_registry as fr
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import DEFAULTS, DOMAIN, EVENT_ALERT, TITLE, UPDATE_SECONDS, VERSION
-from .thread_links import attach_thread_links, current_report, fallback_sample
+from .thread_links import attach_thread_links, current_report, fallback_sample, read_thread_samples
+from .reserve import ReserveRoster
+from .timeline import battery_level, confirmed_routers, historical_routers, record
+from .radio_history import device_sample
+from .background import ScanLoop, display_snapshot, clean_cached_snapshot, LEGACY_APP_EVENTS
 from .threadwatch_common import SCHEMA_VERSION
 from .threadwatch_common.discovery import Discovery
 from .threadwatch_common.engine import (assess, counts, device_status, MAX_EVENTS, MAX_HISTORY,
@@ -38,20 +39,22 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
         super().__init__(hass, _LOGGER, name=TITLE, config_entry=entry, update_interval=timedelta(seconds=UPDATE_SECONDS))
         self.entry = entry
-        self.settings = {**DEFAULTS, **entry.data, **entry.options}
+        self.settings = {key: entry.options.get(key, entry.data.get(key, default))
+                         for key, default in DEFAULTS.items()}
         self.discovery = Discovery()
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self.frame_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.timeline")
+        self.frames = []
+        self.router_capable = set()
         self.history = deque(maxlen=MAX_HISTORY)
         self.events = deque(maxlen=MAX_EVENTS)
         self.previous_devices = {}
+        self.online_since = {}
         self.last_commands = {}
         self.correlations = {}
         self.known_routers = {}
         self.missing_routers = set()
-        self.previous_prefixes = None
-        self.prefix_finding = None
         self.previous_alerts = set()
-        self.previous_addon_status = None
         self.entity_to_device = {}
         self._entity_unsub = None
         self._service_unsub = None
@@ -62,8 +65,16 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         self._next_device_sample = 0
         self._stopping = False
         self._thread_reads = {}
-        self._next_thread_read = 0
-        self._thread_lock = asyncio.Lock()
+        self._scanner = ScanLoop(self._async_scan)
+        self._scan_task = None
+        self._last_scan = None
+        self._last_radio_success = None
+        self._scan_counts = None
+        self._first_scan_complete = False
+        self._startup_snapshot = None
+        self._last_snapshot = None
+        self.reserve = ReserveRoster()
+        self._reserve_lock = asyncio.Lock()
 
     def _thread_sources(self, devices):
         if not self.hass.config_entries.async_loaded_entries("matter"):
@@ -87,62 +98,76 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                 sources[device["id"]] = (client, node, attributes)
         return sources
 
-    async def async_read_thread_links(self, *, automatic=False):
-        """Refresh radio data on demand through HA's existing Matter connection."""
-        async with self._thread_lock:
-            if automatic and time.monotonic() < self._next_thread_read:
-                return False
-            self._next_thread_read = time.monotonic() + 120
-            sources = self._thread_sources(self._devices())
-            nodes = {(client, node.node_id): (node, attrs) for client, node, attrs in sources.values()}
-            limit = asyncio.Semaphore(4)
-            # Publish atomically, including failures and tasks cancelled by the batch timeout.
-            samples = {key: fallback_sample(attrs, self._thread_reads.get(key))
-                       for key, (_, attrs) in nodes.items()}
+    async def _read_thread_links(self):
+        """One bounded-concurrency scan, owned exclusively by the background loop."""
+        if self._stopping:
+            return
+        # Do not actively query benched devices. HA availability is still
+        # observed, to mark reachable devices in the reserve list.
+        sources = self._thread_sources([
+            d for d in self._devices() if d["id"] not in self.reserve.entries
+        ])
+        self._thread_reads, self._scan_counts = await read_thread_samples(
+            sources, self._thread_reads, lambda device_id: device_id in self.reserve.entries, utc_now
+        )
+        if self._scan_counts["confirmed"]:
+            self._last_radio_success = utc_now()
 
-            async def read(key, node, attributes):
-                client, node_id = key
-                if not node.available:
-                    return
-                paths = [path for path in ("0/53/1", "0/53/4", "0/53/7", "0/53/8",
-                                           "0/53/9", "0/53/63", "0/53/64") if path in attributes]
-                if not paths:
-                    return
-                async with limit:
-                    try:
-                        async with asyncio.timeout(7):
-                            values = await client.read_attribute(node_id, paths)
-                    except Exception as err:
-                        _LOGGER.debug("Thread diagnostic read for node %s failed: %s", node_id, type(err).__name__)
-                        return
-                    if not isinstance(values, dict):
-                        return
-                    # A route table alone cannot establish an end device's parent.
-                    role = values.get("0/53/1", attributes.get("0/53/1"))
-                    if role in (2, 3, 4) and not values.get("0/53/7") and "0/53/64" not in values:
-                        return
-                    if isinstance(values.get("0/53/7"), list) or isinstance(values.get("0/53/8"), list) or (
-                        role in (2, 3, 4) and values.get("0/53/64") is not None
-                    ):
-                        samples[key] = (samples[key][0], time.monotonic(), utc_now(), values)
+    async def _async_scan(self):
+        await self._read_thread_links()
+        self._first_scan_complete = True
+        self._last_scan = utc_now()
+        await self.async_refresh()
 
-            if nodes:
-                try:
-                    async with asyncio.timeout(12):
-                        await asyncio.gather(*(read(key, *source) for key, source in nodes.items()))
-                except TimeoutError:
-                    pass
+    @callback
+    def async_start_scanning(self):
+        """Start after setup, independently of panel and entity subscribers."""
+        self._scanner.request()
+        self._scan_task = self.entry.async_create_background_task(
+            self.hass, self._scanner.run(), f"{DOMAIN} scan loop"
+        )
 
-            self._thread_reads = samples
-            return True
+    @callback
+    def async_request_scan(self):
+        if not self._stopping:
+            self._scanner.request()
+
+    @callback
+    def panel_snapshot(self):
+        result = display_snapshot(self.data, self._startup_snapshot,
+                                  loading_radio=not self._first_scan_complete)
+        if result is None:
+            return None
+        result["scan"] = {
+            "running": self._scanner.busy, "last_finished": self._last_scan,
+            "last_success": self._last_radio_success, "counts": self._scan_counts,
+            "error": self._scanner.error, "interval_seconds": self._scanner.interval,
+        }
+        return result
 
     async def async_start(self):
+        migrate_roles = True
         try:
             saved = await self.store.async_load() or {}
             self.history.extend(saved.get("history", []))
-            self.events.extend(saved.get("events", []))
+            self.events.extend(event for event in saved.get("events", [])
+                               if event.get("kind") not in LEGACY_APP_EVENTS)
+            self.reserve = ReserveRoster(saved.get("reserve"))
+            migrate_roles = "router_capable" not in saved
+            self.router_capable.update(saved.get("router_capable", []))
+            cached = saved.get("snapshot")
+            self.router_capable.update(confirmed_routers(cached))
+            if isinstance(cached, dict) and cached.get("schema_version") == SCHEMA_VERSION:
+                self._startup_snapshot = self._last_snapshot = clean_cached_snapshot(cached)
+            self._last_radio_success = saved.get("last_radio_success")
         except (ValueError, TypeError, OSError):
             _LOGGER.warning("Unable to load previous ThreadWatch history; starting fresh")
+        try:
+            self.frames = await self.frame_store.async_load() or []
+            if migrate_roles and self.frames:
+                self.router_capable.update(await self.hass.async_add_executor_job(historical_routers, self.frames))
+        except (ValueError, TypeError, OSError):
+            _LOGGER.warning("Unable to load previous mesh timeline")
         try:
             await self.discovery.start(await zeroconf.async_get_async_instance(self.hass))
         except Exception:
@@ -156,15 +181,44 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             self._entity_unsub()
         if self._service_unsub:
             self._service_unsub()
+        if self._scan_task and not self._scan_task.done():
+            self._scan_task.cancel()
+            await asyncio.gather(self._scan_task, return_exceptions=True)
         if self._refresh_task and not self._refresh_task.done():
             self._refresh_task.cancel()
             await asyncio.gather(self._refresh_task, return_exceptions=True)
         await self.async_shutdown()
         await self.discovery.stop()
         await self.store.async_save(self._stored())
+        await self.frame_store.async_save(self.frames)
 
     def _stored(self):
-        return {"history": list(self.history), "events": list(self.events)}
+        return {"router_capable": sorted(self.router_capable), "history": list(self.history), "events": list(self.events),
+                "reserve": self.reserve.entries, "snapshot": self._last_snapshot,
+                "last_radio_success": self._last_radio_success}
+
+    async def async_set_reserve(self, device_id, reserve):
+        """Persist a manual roster change and recalculate diagnostics."""
+        async with self._reserve_lock:
+            device = next((d for d in self._devices() if d["id"] == device_id), None)
+            if device is None:
+                raise ValueError("Unknown Matter device")
+            previous = next((d for d in (self.data or {}).get("devices", [])
+                             if d["id"] == device_id), None)
+            if previous and previous.get("thread"):
+                device["thread"] = previous["thread"]
+            if self.reserve.set(device, reserve):
+                self.previous_devices.pop(device_id, None)
+                self.last_commands.pop(device_id, None)
+                self.correlations.pop(device_id, None)
+                self._last_hops = {k: v for k, v in self._last_hops.items() if k[0] != device_id}
+                self._event("reserve_enter" if reserve else "reserve_exit", "info",
+                            device["name"], "Auf die Auswechselbank" if reserve else "Wieder im Einsatz", device_id)
+                await self.store.async_save(self._stored())
+            await self.async_refresh()
+            if not reserve:
+                self.async_request_scan()
+            return self.panel_snapshot()
 
     @callback
     def _service_called(self, event):
@@ -224,6 +278,7 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             status = device_status(values)
             devices.append({
                 "id": device_id, "name": (device.name_by_user or device.name or device_id) if device else device_id,
+                "battery": battery_level(states),
                 "manufacturer": device.manufacturer if device else None,
                 "area": area.name if area else None,
                 "floor": floor.name if floor else None,
@@ -268,15 +323,7 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                                 f"{kind}: {old[1]} ({old[0]}) -> {label} ({rid})", device["id"])
 
     def _device_sample(self, device):
-        t = device.get("thread", {})
-        signal = None
-        stamp = t.get("read_at")
-        if stamp and not t.get("unconfirmed") and self._signal_times.get(device["id"]) != stamp:
-            self._signal_times[device["id"]] = stamp
-            link = next((link for link in t["links"] if link["parent"]), None)
-            if link:
-                signal = link["last_rssi"] if link["last_rssi"] is not None else link["rssi"]
-        return [device["status"], signal]
+        return device_sample(device, self._signal_times)
 
     def _observe_devices(self, devices):
         now = time.monotonic()
@@ -295,42 +342,13 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             if status == "online":
                 self.correlations.pop(key, None)
             current[key] = status
+        self.online_since = {key: self.online_since.get(key) or utc_now()
+                             for key, status in current.items() if status == "online"}
+        for device in devices:
+            device["online_since"] = self.online_since.get(device["id"])
         self.previous_devices = current
         self.last_commands = {k: v for k, v in self.last_commands.items() if k in current and now - v[0] <= 120}
         self.correlations = {k: v for k, v in self.correlations.items() if k in current and now < v["expires"]}
-
-    async def _addon(self):
-        if not self.settings["addon_token"]:
-            return "disabled", None
-        session = async_get_clientsession(self.hass)
-        try:
-            async with session.get(self.settings["addon_url"] + "/api/v1/snapshot",
-                headers={"Authorization": "Bearer " + self.settings["addon_token"]},
-                timeout=ClientTimeout(total=5), allow_redirects=False) as response:
-                if response.status == 401:
-                    return "unauthorized", None
-                if response.status != 200:
-                    return "error", None
-                raw = bytearray()
-                async for chunk in response.content.iter_chunked(65536):
-                    raw.extend(chunk)
-                    if len(raw) > 4_000_000:
-                        return "error", None
-                snapshot = json.loads(raw)
-                if snapshot.get("schema_version") != SCHEMA_VERSION:
-                    return "incompatible", None
-                if snapshot.get("addon_status") != "connected" or not snapshot.get("updated_at"):
-                    return "starting" if snapshot.get("addon_status") == "starting" else "error", None
-                updated = datetime.fromisoformat(snapshot["updated_at"])
-                age = (datetime.now(timezone.utc) - updated).total_seconds()
-                freshness = max(120, min(600, int(snapshot.get("interval_seconds", 60))) * 2 + 60)
-                if age < -60 or age > freshness:
-                    return "stale", None
-                if not isinstance(snapshot.get("network"), dict):
-                    return "error", None
-                return "connected", snapshot
-        except (ClientError, TimeoutError, ValueError, TypeError, AttributeError):
-            return "unreachable", None
 
     def _observe_routers(self, discovery):
         if discovery["status"] != "ready":
@@ -355,7 +373,7 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             if key not in self.previous_alerts:
                 self.hass.bus.async_fire(EVENT_ALERT, {"time": utc_now(), **f})
                 # Correlations already have an explicit event.
-                if f["code"] not in {"after_command", "prefix_change"}:
+                if f["code"] != "after_command":
                     self.events.append({"time": utc_now(), "kind": f["code"], "level": f["level"],
                                         "subject": f["subject"], "detail": f["title"] + " – " + f["detail"]})
         if active != self.previous_alerts and self.settings["notifications"]:
@@ -368,15 +386,9 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         self.previous_alerts = active
 
     async def _async_update_data(self):
-        devices = self._devices()
-        self._observe_devices(devices)
         discovery = self.discovery.snapshot()
         self._observe_routers(discovery)
-        addon_status, app = await self._addon()
-        if self.previous_addon_status is not None and addon_status != self.previous_addon_status:
-            self._event("addon_status", "info", "Netzwerk-App", f"{self.previous_addon_status} → {addon_status}")
-        self.previous_addon_status = addon_status
-        network = app["network"] if app else None
+        devices = self._devices()
         reports = {}
         report_times = {}
         sources = self._thread_sources(devices)
@@ -384,6 +396,7 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         self._thread_reads = {key: value for key, value in self._thread_reads.items()
                               if key in keys}
         confirmed_roles = set()
+        confirmed_endpoints = set()
         unconfirmed = set()
         for device_id, (client, node, attributes) in sources.items():
             key = (client, node.node_id)
@@ -394,53 +407,42 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             report, stamp, stale = current_report(attributes, reading, time.monotonic())
             if reading and not stale and stamp is None:
                 self._thread_reads.pop(key, None)
-            if stale:
+            if stale or not stamp:
                 unconfirmed.add(device_id)
             elif stamp and reading and reading[3].get("0/53/1") in (5, 6):
                 confirmed_roles.add(device_id)
+            elif reading and reading[3].get("0/53/1") in (2, 3, 4):
+                confirmed_endpoints.add(device_id)
             if report:
                 report["unconfirmed"] = stale or not stamp
                 reports[device_id] = report
                 report_times[device_id] = stamp
-        addon_discovery = (app.get("discovery") or {}) if app else {}
-        services = discovery["services"] + addon_discovery.get("services", [])
-        attach_thread_links(devices, reports, services)
+        attach_thread_links(devices, reports, discovery["services"])
+        self.router_capable.update(confirmed_roles)
         for device in devices:
+            device["router_capable"] = device["id"] in self.router_capable
             if "thread" in device:
+                device["thread"]["end_role_confirmed"] = device["id"] in confirmed_endpoints
                 device["thread"]["role_confirmed"] = device["id"] in confirmed_roles
                 device["thread"]["unconfirmed"] = device["id"] in unconfirmed
                 device["thread"]["read_at"] = report_times[device["id"]]
-        if network and network.get("prefixes") is not None:
-            prefixes = set(network["prefixes"])
-            if self.previous_prefixes is not None and prefixes != self.previous_prefixes:
-                detail = f"Neu: {', '.join(sorted(prefixes-self.previous_prefixes)) or '–'}; entfernt: {', '.join(sorted(self.previous_prefixes-prefixes)) or '–'}"
-                self.prefix_finding = (time.monotonic() + 600, detail)
-                self._event("prefix_change", "info", "IPv6", detail)
-            self.previous_prefixes = prefixes
+        old_waiting = {key: value["waiting"] for key, value in self.reserve.entries.items()}
+        active_devices, reserve_devices, _ = self.reserve.apply(devices)
+        if old_waiting != {key: value["waiting"] for key, value in self.reserve.entries.items()}:
+            # Remember an offline observation across restarts.
+            await self.store.async_save(self._stored())
+        self._observe_devices(active_devices)
         wifi = parse_channels(self.settings["wifi_channels"], 1, 13)
         thread = parse_channels(self.settings["thread_channels"], 11, 26)
         zigbee = parse_channels(self.settings["zigbee_channels"], 11, 26)
-        # Explicit HA channel settings take precedence; otherwise use optional app settings.
-        if app:
-            radio = app.get("radio", {})
-            wifi = wifi or radio.get("wifi", [])
-            thread = thread or radio.get("thread", [])
-            zigbee = zigbee or radio.get("zigbee", [])
         overlaps = radio_overlaps(wifi, thread, zigbee)
-        health = assess(devices, discovery, network, overlaps,
+        health = assess(active_devices, discovery, overlaps,
             {self.known_routers[k] for k in self.missing_routers if k in self.known_routers},
             list(self.correlations.values()))
-        if self.prefix_finding and time.monotonic() < self.prefix_finding[0]:
-            health["findings"].append({"code": "prefix_change", "level": "warning",
-                "title": "Geroutete IPv6-Präfixe geändert", "subject": "IPv6",
-                "detail": self.prefix_finding[1] + " (nicht automatisch Thread-Präfixe)", "points": 0})
-        if addon_status not in {"connected", "disabled", "starting"}:
-            health["findings"].append({"code": "addon_unavailable", "level": "warning",
-                "title": "Netzwerk-App nicht erreichbar", "subject": "", "detail":
-                f"Status: {addon_status}. HA- und mDNS-Überwachung laufen weiter.", "points": 0})
         self._alerts(health["findings"])
-        self._observe_links(devices)
-        totals = counts(devices, discovery)
+        self._observe_links(active_devices)
+        totals = counts(active_devices, discovery)
+        totals.update(devices=len(devices), active=len(active_devices), reserve=len(reserve_devices))
         now = utc_now()
         if time.monotonic() - self._last_sample >= 25 or not self.history:
             sample = {"time": now, "score": health["score"], "offline": totals["offline"],
@@ -449,15 +451,29 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             # immediately, even when they fall between availability samples.
             if time.monotonic() >= self._next_device_sample or any(
                 (t := x.get("thread", {})).get("read_at") and not t.get("unconfirmed")
-                and self._signal_times.get(x["id"]) != t["read_at"] for x in devices
+                and self._signal_times.get(x["id"]) != t["read_at"] for x in active_devices
             ):
-                sample["devices"] = {x["id"]: self._device_sample(x) for x in devices}
+                sample["devices"] = {x["id"]: self._device_sample(x) for x in active_devices}
                 self._next_device_sample = time.monotonic() + 120
             self.history.append(sample)
             self._last_sample = time.monotonic()
-        self.store.async_delay_save(self._stored, 10)
-        return {"schema_version": SCHEMA_VERSION, "source": "integration", "updated_at": now, "version": VERSION,
-                "devices": devices, "discovery": discovery, "addon_discovery": app.get("discovery") if app else None,
-                "network": network, "counts": totals, "health": health, "events": list(self.events),
-                "history": list(self.history), "addon_status": addon_status,
+        snapshot = {"schema_version": SCHEMA_VERSION, "source": "integration", "updated_at": now, "version": VERSION,
+                "devices": devices, "discovery": discovery, "counts": totals,
+                "health": health, "events": list(self.events), "history": list(self.history),
                 "radio": {"wifi": wifi, "thread": thread, "zigbee": zigbee, "overlaps": overlaps}}
+        # Keep the previous full snapshot during the restart warm-up, without
+        # duplicating the potentially large event and history buffers on disk.
+        if not self._startup_snapshot or (self._first_scan_complete and discovery["status"] != "starting"):
+            if self._first_scan_complete and discovery["status"] != "starting":
+                try:
+                    frames = await self.hass.async_add_executor_job(record, self.frames, snapshot)
+                    if frames != self.frames:
+                        self.frames = frames
+                        self.frame_store.async_delay_save(lambda: self.frames, 10)
+                except (KeyError, TypeError, ValueError):
+                    _LOGGER.exception("Could not record mesh checkpoint")
+            self._last_snapshot = {k: v for k, v in snapshot.items() if k not in ("history", "events")}
+            if self._first_scan_complete:
+                self._startup_snapshot = None
+        self.store.async_delay_save(self._stored, 10)
+        return snapshot

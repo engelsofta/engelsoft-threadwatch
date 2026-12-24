@@ -3,10 +3,8 @@
     "step": {
       "user": {
         "title": "ThreadWatch einrichten",
-        "description": "Die Integration funktioniert ohne optionale Netzwerk-App. Token nur bei installierter App eingeben. Kanäle sind optional und kommagetrennt (WLAN 1–13; Thread/Zigbee 11–26).",
+        "description": "Kanallisten sind optional und werden durch Kommas getrennt (WLAN 1–13; Thread/Zigbee 11–26).",
         "data": {
-          "addon_url": "Loopback-URL der Netzwerk-App",
-          "addon_token": "API-Token (optional)",
           "wifi_channels": "WLAN-Kanäle 2,4 GHz",
           "thread_channels": "Thread-Kanäle",
           "zigbee_channels": "Zigbee-Kanäle",
@@ -15,8 +13,6 @@
       }
     },
     "error": {
-      "invalid_url": "Bitte http://127.0.0.1:PORT ohne Pfad verwenden.",
-      "invalid_token": "Mindestens 32 ASCII-Zeichen ohne Leerzeichen nutzen.",
       "invalid_channels": "Gültige, kommagetrennte Kanäle eingeben."
     },
     "abort": {
@@ -27,10 +23,8 @@
     "step": {
       "init": {
         "title": "ThreadWatch einrichten",
-        "description": "Die Integration funktioniert ohne optionale Netzwerk-App. Token nur bei installierter App eingeben. Kanäle sind optional und kommagetrennt (WLAN 1–13; Thread/Zigbee 11–26).",
+        "description": "Kanallisten sind optional und werden durch Kommas getrennt (WLAN 1–13; Thread/Zigbee 11–26).",
         "data": {
-          "addon_url": "Loopback-URL der Netzwerk-App",
-          "addon_token": "API-Token (optional)",
           "wifi_channels": "WLAN-Kanäle 2,4 GHz",
           "thread_channels": "Thread-Kanäle",
           "zigbee_channels": "Zigbee-Kanäle",
@@ -39,8 +33,6 @@
       }
     },
     "error": {
-      "invalid_url": "Bitte http://127.0.0.1:PORT ohne Pfad verwenden.",
-      "invalid_token": "Mindestens 32 ASCII-Zeichen ohne Leerzeichen nutzen.",
       "invalid_channels": "Gültige, kommagetrennte Kanäle eingeben."
     }
   }
