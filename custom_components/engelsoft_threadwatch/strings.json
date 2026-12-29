@@ -8,6 +8,7 @@
           "wifi_channels": "2.4 GHz Wi-Fi channels",
           "thread_channels": "Thread channels",
           "zigbee_channels": "Zigbee channels",
+          "passive_routes": "Passive border router monitoring (local Matter packet headers)",
           "notifications": "Persistent notifications"
         }
       }
@@ -28,6 +29,7 @@
           "wifi_channels": "2.4 GHz Wi-Fi channels",
           "thread_channels": "Thread channels",
           "zigbee_channels": "Zigbee channels",
+          "passive_routes": "Passive border router monitoring (local Matter packet headers)",
           "notifications": "Persistent notifications"
         }
       }

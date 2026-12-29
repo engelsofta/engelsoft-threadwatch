@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.1.55 · Let sleeping sensors lie.
+
+**Your smart plug is on the night shift. Your motion sensor gets to sleep.**
+
+ThreadWatch now gives battery devices a longer break between radio checks. Open **Layers → Demo** to explore the new activity map with fictional devices, or click a connection in your own mesh to see how reception differs by direction.
+
+### Battery protection
+
+- Sleepy end devices wait at least **60 minutes** between routine checks. Other detected battery end devices wait **30 minutes**. When a device needs closer attention, the minimum is **15 minutes**.
+- Opening details, pressing **Refresh** or encountering a timeout respects those limits. Device diagnostics show the last attempt, the last successful reading and the next estimated check.
+- Home Assistant availability updates continue between scans. Thanks to @frenck for suggesting a lighter schedule for sleepy devices.
+
+### Follow a fault through the mesh
+
+- Animate Home Assistant commands and state changes, highlight busy routes and inspect response times for matched on/off commands. Traffic follows estimated paths. The optional sound starts off.
+- Jump from an event to a recorded mesh, compare two snapshots or simulate losing a router. Spot repeated parent changes, asymmetric reception and devices that shared a parent before an outage.
+- Track partition splits and Leader changes. On supported Linux hosts, inspect passive Matter return traffic per border router.
+
+### Devices and dashboards
+
+- Explore up to 30 days of hourly statistics, battery estimates, device counters, firmware differences and channel overlap. Available details depend on the device and recorded history.
+- Group devices by room or floor, save layouts and favorites in your browser, or use Ambient mode on a wall display.
+- Add a mesh or device card to Lovelace. Export an anonymized PNG or Markdown report for troubleshooting. French, Italian, Dutch and Spanish now join German and English, with English fallback.
+
+### Upgrading from v0.1.45
+
+Restart Home Assistant after updating. Battery scheduling is automatic. Hourly statistics build up after installation. ThreadWatch migrates existing history to compressed storage. Older releases cannot read that format, so keep a pre-update backup if you plan to roll back.
+
+[Card setup and usage](https://github.com/engelsofta/engelsoft-threadwatch/blob/v0.1.55/README.md#lovelace-cards) · [Full comparison](https://github.com/engelsofta/engelsoft-threadwatch/compare/v0.1.45...v0.1.55)
+
 ## v0.1.45 · My smart plug has a side gig. It’s a router.
 
 **Your smart plug works two jobs. Now you can see when it clocks out of one.**

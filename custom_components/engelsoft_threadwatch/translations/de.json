@@ -8,6 +8,7 @@
           "wifi_channels": "WLAN-Kanäle 2,4 GHz",
           "thread_channels": "Thread-Kanäle",
           "zigbee_channels": "Zigbee-Kanäle",
+          "passive_routes": "Passive Border-Router-Beobachtung (lokale Matter-Paketk\u00f6pfe)",
           "notifications": "Dauerhafte HA-Benachrichtigungen"
         }
       }
@@ -28,6 +29,7 @@
           "wifi_channels": "WLAN-Kanäle 2,4 GHz",
           "thread_channels": "Thread-Kanäle",
           "zigbee_channels": "Zigbee-Kanäle",
+          "passive_routes": "Passive Border-Router-Beobachtung (lokale Matter-Paketk\u00f6pfe)",
           "notifications": "Dauerhafte HA-Benachrichtigungen"
         }
       }

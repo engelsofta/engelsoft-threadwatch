@@ -12,6 +12,7 @@ def schema(values):
         vol.Optional("wifi_channels", default=values["wifi_channels"]): str,
         vol.Optional("thread_channels", default=values["thread_channels"]): str,
         vol.Optional("zigbee_channels", default=values["zigbee_channels"]): str,
+        vol.Optional("passive_routes", default=values["passive_routes"]): bool,
         vol.Optional("notifications", default=values["notifications"]): bool,
     })
 

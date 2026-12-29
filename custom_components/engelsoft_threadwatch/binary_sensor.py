@@ -1,6 +1,7 @@
 """Binary diagnostic status for automation."""
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorDeviceClass
 from homeassistant.const import EntityCategory
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, TITLE, VERSION
@@ -22,6 +23,13 @@ class ThreadWatchBinary(CoordinatorEntity, BinarySensorEntity):
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry_id)}, name=TITLE,
             manufacturer="Engelsoft", model="ThreadWatch", sw_version=VERSION)
+
+    @callback
+    def _handle_coordinator_update(self):
+        state = (self.available, self.is_on)
+        if state != getattr(self, "_last_report", None):
+            super()._handle_coordinator_update()
+            self._last_report = state
 
     @property
     def is_on(self):

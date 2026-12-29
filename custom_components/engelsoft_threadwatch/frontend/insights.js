@@ -1,4 +1,4 @@
-import {tr} from "./i18n.js?v=0.1.45";
+import {tr} from "./i18n.js?v=0.1.55";
 
 const hour=3600000;
 export function signalTrend(points,now){
@@ -23,6 +23,12 @@ export function insights(data,now=Date.now()){
   }
   for(const d of devices.values()){
     const list=events.get(d.id)||[];
+    if(d.battery!=null&&d.activity?.rx>=120)add("talkative",d.name,tr("Häufige Meldungen","Frequent reports"),d.activity.rx+tr(" HA-Statusmeldungen in 1 h"," HA state events in 1 h"));
+    const c=d.diagnostics;
+    if(c?.attach>=5||c?.detached>=3)add("attachment",d.name,tr("Thread-Zähler auffällig","Elevated Thread counters"),
+      tr("Anmeldeversuche","Attach attempts")+" "+(c.attach??"—")+" · "+tr("Abmeldungen","Detachments")+" "+(c.detached??"—"));
+    const restarts=list.filter(e=>e.kind==="counter"&&e.detail.startsWith("reboots")).length;
+    if(restarts>=3)add("restart",d.name,tr("Wiederholte Neustarts","Repeated restarts"),restarts+" / 24 h");
     const losses=list.filter(e=>e.kind==="availability"&&e.detail?.endsWith("offline"));
     const moves=list.filter(e=>e.kind==="hop_change"&&now-Date.parse(e.time)<=hour);
     if(losses.some(e=>now-Date.parse(e.time)<=120000))cluster.add(d.id);

@@ -1,6 +1,6 @@
-import {signalTrend} from "./insights.js?v=0.1.45";
-import {tr, locale} from "./i18n.js?v=0.1.45";
-import {bestPath} from "./mesh.js?v=0.1.45";
+import {signalTrend} from "./insights.js?v=0.1.55";
+import {tr, locale} from "./i18n.js?v=0.1.55";
+import {bestPath} from "./mesh.js?v=0.1.55";
 const esc=value=>String(value??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const finite=value=>Number.isFinite(value)&&value>=-128&&value<=0;
 const rssi=link=>link?.last_rssi??link?.rssi;
@@ -98,15 +98,59 @@ function deviceSummary(data,id){
   return '<div class="hover-summary"><span><b>'+availability+'</b>'+tr("Verfügbar","Available")+'</span><span><b>'+lost+'</b>'+tr("Ausfälle","Dropouts")+'</span><span><b>'+moves+'</b>'+tr("Hop-Wechsel","Hop changes")+'</span></div>';
 }
 
+export function activityLabel(activity){
+  const labels={
+    exchange:tr("Rückverkehr beobachtet","Return traffic observed"),
+    incoming:tr("Eingang beobachtet","Inbound traffic"),
+    sent:tr("Ausgang beobachtet","Outbound traffic"),
+    quiet:tr("Mehrfach ohne Antwort","Repeatedly unanswered"),
+    idle:tr("Kein Verkehr beobachtet","No traffic observed"),
+    unmapped:tr("MAC nicht zugeordnet","MAC not mapped"),
+    no_targets:tr("Keine Thread-Adressen","No Thread addresses"),
+    permission:tr("Kein Zugriff auf Paketheader","Packet headers inaccessible"),
+    unsupported:tr("Paketbeobachtung nicht verf\u00fcgbar","Packet monitoring unavailable")
+  };
+  return labels[activity?.state]||"";
+}
+
+function activityDetails(a){
+  const label=activityLabel(a);
+  if(!label)return "";
+  const row=(name,value)=>'<div class="hover-relation"><span>'+name+'</span><b>'+esc(value)+'</b></div>';
+  return '<div class="hover-section"><div class="hover-kind">'+tr("Matter-Verkehr","Matter traffic")+' · 10 min</div><strong>'+esc(label)+'</strong>'+
+    (a.tx==null?"":row(tr("Sendevorg\u00e4nge","Outbound exchanges"),a.tx)+
+    row(tr("Pakete empfangen","Packets received"),a.rx)+
+    row(tr("R\u00fcckverkehr binnen 30 s","Return traffic within 30 s"),a.replies)+
+    row(tr("Davon anderer R\u00fcckweg","Via another router"),a.other)+
+    (a.via?row(tr("Letzter R\u00fcckweg","Last return path"),a.via):"")+
+    (a.last?row(tr("Letzter Rückverkehr","Last return traffic"),dateLabel(a.last*1000)):"")+
+    '<small>'+tr("Passive Beobachtung. Keine Aussage über die Matter-Sitzung.","Passive observation. Does not verify Matter session health.")+'</small>')+'</div>';
+}
+
 function borderHover(node,graph){
   const service=node.service;
   const network=node.network||tr("Thread-Netz unbekannt","Unknown Thread network");
   const count=[...graph.edges.values()].filter(e=>e.to===node.key&&e.kind==="parent").length;
   const row=(name,value)=>value?'<div class="hover-section"><div class="hover-kind">'+name+'</div><div class="hover-address">'+esc(value)+'</div></div>':"";
   return '<div class="hover-head"><div><div class="hover-kind">'+esc(network)+'</div><strong>'+esc(node.label)+'</strong></div></div>'+
-    row("Extended PAN ID",service?.metadata?.xp||node.device?.thread?.network_id)+row("Host",node.host)+
+    activityDetails(service?.activity)+row("Extended PAN ID",service?.metadata?.xp||node.device?.thread?.network_id)+row("Host",node.host)+
     row(tr("IP-Adressen","IP addresses"),service?.addresses?.join(" · ")||tr("Keine Adresse aufgelöst","No address resolved"))+
     '<div class="hover-relation"><span>'+tr("Direkte Endgeräte","Direct end devices")+'</span><b>'+count+'</b></div>';
+}
+
+export function confirmedLeader(device){
+  const t=device?.thread;
+  return !device?.reserve&&["online","partial"].includes(device?.status)&&
+    t?.role===6&&t.role_confirmed&&!t.unconfirmed&&!!t.read_at;
+}
+
+export function leaderLabel(member){
+  const text={
+    good:tr("Gute Routeranbindung","Good router link"),
+    warn:tr("Eingeschränkte Routeranbindung","Limited router link"),
+    bad:tr("Anhaltend schwache Routeranbindung","Persistently weak router link")
+  }[member?.tone]||tr("Keine aktuelle Routermessung","No current router reading");
+  return text+(Number.isFinite(member?.best)?" · "+member.best+" dBm":"");
 }
 
 export function deviceHover(node,graph,data){
@@ -124,6 +168,20 @@ export function deviceHover(node,graph,data){
   const battery=Number.isFinite(level)&&level>=0&&level<=100?
     '<span class="phone-battery" role="img" aria-label="'+tr("Batterie","Battery")+' '+level+' %" style="--charge:var(--'+(level<=20?"bad":level<=35?"warn":"good")+')">'+
     level+' %<i aria-hidden="true"><span style="width:'+level+'%"></span></i></span>':"";
+  const membership=(data.partitions||[]).flatMap(n=>n.groups).find(g=>g.members.some(m=>m.id===device?.id));
+  const leader=membership?.members.find(m=>m.id===device?.id&&m.leader)||(confirmedLeader(device)?{}:null);
+  const moves=(data.events||[]).filter(e=>e.kind==="partition_change"&&e.device_id===device?.id&&
+    Date.parse(e.time)>=now-86400000&&Date.parse(e.time)<=now);
+  const leaderInfo=leader?
+    '<div style="color:var(--'+(leader.tone||"muted")+')">'+
+    fact(tr("Leader","Leader"),leaderLabel(leader))+'</div>'+
+    fact(tr("Leader-Wechsel · 1 h","Leader changes · 1 h"),leader.changes??"\u2014"):"";
+  const partitionInfo=thread?.mesh_scope||moves.length||leader?
+    '<div class="hover-section"><div class="hover-kind">Thread · Partition</div>'+
+    (thread?.mesh_scope?fact(membership?tr("Bestätigt","Confirmed"):tr("Zuletzt bekannt","Last known"),
+      (membership?.id||thread.mesh_scope.split("/")[1])+(leader?" · Leader":"")):"")+
+    leaderInfo+fact(tr("Erfasste Wechsel · 24 h","Recorded changes · 24 h"),moves.length)+
+    moves.slice(-3).reverse().map(e=>fact(dateLabel(e.time),e.detail.replace(/^Partition /,""))).join("")+'</div>':"";
   const facts=
     (duration>=0?fact(tr("Durchgehend online beobachtet","Observed online"),Math.floor(duration/60)+" h "+duration%60+" min"):"")+
     (lastMove?fact(tr("Letzter Routerwechsel","Last route change"),dateLabel(lastMove.time)):"")+
@@ -146,6 +204,6 @@ export function deviceHover(node,graph,data){
   const pathRow=path?'<div class="hover-relation"><span>'+tr("Pfad zum Border Router","Path to border router")+'</span><b style="color:var(--'+pathTone+')">'+pathLabel+'</b></div>':"";
   const detail=[device?.area,device?.floor,device?.model&&device.model!==node.label?device.model:null,node.network,node.host].filter(Boolean).map(esc).join(" · ");
   return '<div class="hover-head"><div><div class="hover-kind device-kind">'+type+battery+'</div><strong>'+esc(node.label)+'</strong>'+(detail?'<div class="hover-detail">'+detail+'</div>':'')+'</div></div>'+
-    '<div class="hover-status" style="color:var(--'+statusTone+')"><i style="background:var(--'+statusTone+')"></i>'+esc(status)+'</div>'+readings+pathRow+routerState+extra+(facts?'<div class="hover-facts">'+facts+'</div>':"")+
+    '<div class="hover-status" style="color:var(--'+statusTone+')"><i style="background:var(--'+statusTone+')"></i>'+esc(status)+'</div>'+readings+pathRow+routerState+extra+partitionInfo+(facts?'<div class="hover-facts">'+facts+'</div>':"")+
     '<div class="hover-section"><div class="hover-chart-head"><b>'+tr("RSSI-Verlauf","RSSI history")+'</b><span>≤ 24 h · dBm</span></div>'+deviceSummary(data,device?.id)+'<div style="--signal:var(--'+(confirmed?tone(value):'muted')+')">'+chart(points)+'</div>'+'</div>';
 }

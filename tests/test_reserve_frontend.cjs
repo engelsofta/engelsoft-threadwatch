@@ -8,7 +8,7 @@ const frontend = path.resolve(__dirname, "../custom_components/engelsoft_threadw
 const html = `<!doctype html><meta charset="utf-8"><engelsoft-threadwatch-panel></engelsoft-threadwatch-panel>
 <script type="module">
 import "/panel.js";
-const data={source:"integration",version:"0.1.45",devices:[
+const data={source:"integration",version:"0.1.55",devices:[
   {id:"a",name:"Test Spare",area:"Storage",status:"offline",entities:[]},
   {id:"b",name:"Test Active",area:"Kitchen",status:"online",entities:[]}
 ],discovery:{status:"ready",services:[]},health:{score:88,findings:[]},events:[],history:[],
@@ -36,7 +36,8 @@ window.showTopology=()=>{
   standby.router_capable=true;
   Object.assign(standby.thread,{role:4,end_role_confirmed:true});
   data.devices.push(standby);
-  data.devices[0].battery=14;data.devices[0].online_since=new Date(Date.now()-3600000).toISOString();
+  Object.assign(data.devices[0],{battery:14,radio_interval:3600,radio_valid_for:3720,
+    last_attempt:Date.now()/1000,next_attempt:Date.now()/1000+3600,online_since:new Date(Date.now()-3600000).toISOString()});
   data.history=[-94,-87,-65].map((rssi,i)=>{
     const time=new Date(Date.now()-(3-i)*5*60000).toISOString();
     return {time,score:88,devices:{sensor1:["online",rssi,{time,peers:{"testnet:a3":rssi}}],
@@ -50,8 +51,23 @@ window.finishScan=()=>{
 };
 function snapshot(){return structuredClone(data)}
 const panel=document.querySelector("engelsoft-threadwatch-panel");
-panel.hass={themes:{darkMode:true},callWS:async message=>{
+panel.hass={themes:{darkMode:true},connection:{subscribeMessage:async (send,message)=>{
   window.commands.push(message.type);
+  window.sendActivity=activity=>send({activity});
+  let seq=1;
+  send({seq,full:snapshot()});
+  window.pushUpdate=()=>{
+    const {devices,history,events,...set}=snapshot();
+    send({seq:++seq,set,remove:["cached_at"],devices:{order:devices.map(x=>x.id),changed:devices}});
+  };
+  window.resetStream=()=>{seq=1;send({seq,full:snapshot()});};
+  window.pushHistory=()=>send({seq:++seq,set:{},remove:[],history:{keep:1,append:[{time:"sample"}]}});
+  return ()=>{window.cancelled=true;};
+}},callWS:async message=>{
+  window.commands.push(message.type);
+  if(message.type.endsWith("/statistics"))return {[Math.floor(Date.now()/3600000)]:{
+    start:Date.now()/1000,end:Date.now()/1000,devices:{sensor1:{online:2,samples:2,count:1,sum:-65,square:4225}},
+    samples:2,borders:{},radio:{wifi:[6],thread:[15],zigbee:[]}}};
   if(message.type.endsWith("/timeline")){
     if(!message.time)return [2,1].map((n,i)=>({time:new Date(Date.now()-n*60000).toISOString(),kind:i?"offline":"sample"}));
     const frame=snapshot();frame.updated_at=message.time;frame.devices[0].name="Past sensor";return frame;
@@ -63,6 +79,7 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     data.devices.find(d=>d.id===message.device_id).reserve=message.reserve;
     data.health.score=data.devices.some(d=>d.status==="offline"&&!d.reserve)?88:100;
   }
+  if(message.ack){window.pushUpdate();return null;}
   return snapshot();
 }};
 </script>`;
@@ -75,7 +92,7 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     await page.route("http://threadwatch.test/**",route=>{
       const name=new URL(route.request().url()).pathname;
       if(name==="/")return route.fulfill({contentType:"text/html",body:html});
-      if(["/insights.js","/panel.js","/dashboard.js","/mesh.js","/i18n.js","/device-hover.js"].includes(name))
+      if(["/locales.js","/cards.js","/visual.js","/diagnostics.js","/insights.js","/panel.js","/dashboard.js","/mesh.js","/i18n.js","/device-hover.js"].includes(name))
         return route.fulfill({contentType:"application/javascript",body:fs.readFileSync(path.join(frontend,name.slice(1)))});
       if(["/room-interior.png","/room-background.png"].includes(name))
         return route.fulfill({contentType:"image/png",body:fs.readFileSync(path.join(frontend,name.slice(1)))});
@@ -98,19 +115,22 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     assert.equal(await page.locator(".reserve-bench").count(),0);
     assert.equal(await page.locator("[data-reserve-drop]").count(),1);
     assert.equal(await page.locator(".mesh-tiles .mesh-tile").count(),7);
-    assert.equal(await reserve.evaluate(e=>getComputedStyle(e).borderTopWidth),"0px");
+    await page.waitForFunction(()=>{
+      const tile=document.querySelector("engelsoft-threadwatch-panel").dashboard.shadowRoot.querySelector("#reserve-tile");
+      return tile&&getComputedStyle(tile).borderTopWidth==="0px";
+    });
     assert.equal(await reserve.evaluate(e=>getComputedStyle(e,"::before").width),"1px");
     assert.ok((await reserve.boundingBox()).height>=70);
     assert.match(await page.locator("main.engelsoft").evaluate(e=>getComputedStyle(e).backgroundImage),/room-interior\.png/);
     if(process.env.THREADWATCH_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.THREADWATCH_SCREENSHOT_DIR,"threadwatch-dark.png")});
     assert.equal(await page.locator("#scan-status").getAttribute("data-running"),"true");
     assert.match(await page.locator("#scan-status").textContent(),/gespeicherter Stand/);
-    assert.deepEqual(await page.evaluate(()=>window.commands),["engelsoft_threadwatch/snapshot"]);
+    assert.deepEqual(await page.evaluate(()=>window.commands),["engelsoft_threadwatch/stream"]);
     await page.evaluate(()=>{
       const panel=document.querySelector("engelsoft-threadwatch-panel");
       window.originalNode=panel.dashboard.shadowRoot.querySelector('[data-drag-device="a"]');
       window.originalCanvas=panel.dashboard.shadowRoot.querySelector(".mesh-stage canvas");
-      window.finishScan();
+      window.finishScan();window.pushUpdate();
     });
     await page.getByText("Test Active Updated",{exact:true}).waitFor();
     assert.equal(await page.locator("#scan-status").getAttribute("data-running"),"false");
@@ -119,12 +139,12 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
       return root.querySelector('[data-drag-device="a"]')===window.originalNode &&
         root.querySelector(".mesh-stage canvas")===window.originalCanvas;
     }),true);
-    assert.ok((await page.evaluate(()=>window.commands)).every(type=>type.endsWith("/snapshot")));
+    assert.ok((await page.evaluate(()=>window.commands)).every(type=>type.endsWith("/stream")));
     await page.getByRole("button",{name:"Aktualisieren",exact:true}).click();
     await page.waitForFunction(()=>window.commands.some(type=>type.endsWith("/refresh")));
     assert.equal(await page.locator("#scan-status").getAttribute("data-running"),"true");
     assert.equal(await active.count(),1);
-    await page.evaluate(()=>{window.finishScan();document.querySelector("engelsoft-threadwatch-panel").load();});
+    await page.evaluate(()=>{window.finishScan();window.pushUpdate();});
     await page.waitForFunction(()=>document.querySelector("engelsoft-threadwatch-panel").dashboard.shadowRoot.getElementById("scan-status").dataset.running==="false");
     // A canceled drag lights the target immediately and cleans up without a write.
     const transfer=await page.evaluateHandle(()=>new DataTransfer());
@@ -196,7 +216,7 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     await page.waitForFunction(()=>document.querySelector("engelsoft-threadwatch-panel").dashboard.shadowRoot.querySelector("#reserve-tile b").textContent==="1");
     await reserve.click();
     await popover.getByText("Test Spare",{exact:true}).waitFor();
-    await page.evaluate(()=>{window.autoReturn("a");document.querySelector("engelsoft-threadwatch-panel").load();});
+    await page.evaluate(()=>{window.autoReturn("a");window.pushUpdate();});
     const ready=popover.getByText("Wieder erreichbar",{exact:true});
     await ready.waitFor();
     assert.equal(await ready.evaluate(e=>getComputedStyle(e,"::after").animationName),"ready-ring");
@@ -210,7 +230,7 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     assert.equal(await popover.getByText("Keine Reservegeräte.",{exact:true}).isVisible(),true);
     assert.equal(await reserve.locator("b").textContent(),"0");
 
-    assert.deepEqual(await page.locator("nav button").evaluateAll(nodes=>nodes.map(n=>n.dataset.tab)),["mesh","thread","events"]);
+    assert.deepEqual(await page.locator("nav button").evaluateAll(nodes=>nodes.map(n=>n.dataset.tab)),["mesh","thread","events","stats"]);
     await page.evaluate(()=>{
       const dash=document.querySelector("engelsoft-threadwatch-panel").dashboard;
       dash.data=window.mockData;
@@ -274,6 +294,11 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     await page.waitForFunction(()=>document.querySelector("engelsoft-threadwatch-panel").dashboard.shadowRoot.querySelector(".mesh-card")?.getBoundingClientRect().y<450);
     if(process.env.THREADWATCH_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.THREADWATCH_SCREENSHOT_DIR,"mesh-phone.png")});
     if(await popover.isVisible())await reserve.click();
+    await page.locator("#layers").click();
+    const menuBox=await page.locator("#map-options").boundingBox();
+    assert.ok(menuBox.x>=0&&menuBox.x+menuBox.width<=390&&menuBox.y>=0&&menuBox.y+menuBox.height<=844);
+    await page.keyboard.press("Escape");
+    await page.locator("#map-options").waitFor({state:"hidden"});
     await reserve.click();
     const stripBox=await page.locator(".status-region").boundingBox(),popBox=await popover.boundingBox();
     assert.ok(popBox.x>=stripBox.x-1&&popBox.x+popBox.width<=stripBox.x+stripBox.width+1);
@@ -284,11 +309,61 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     assert.equal(await page.locator("[data-view],#mesh-neighbors,#chart").count(),0);
     await page.locator("[data-filter-mesh=score]").click();
     await page.locator("#chart").waitFor();
+    await page.locator('[data-action=coverage]').click();
+    assert.equal(await page.locator("#status").inputValue(),"group:missing");
+    assert.equal(await page.locator(".mesh-card > .diag-tools").count(),0);
+    await page.locator("#status").selectOption("all");
+    await page.locator("[data-filter-mesh=score]").click();
     await page.locator("#range").selectOption("6");
     await page.locator("[data-filter-mesh=score]").click();
-    await page.evaluate(()=>{window.showTopology();document.querySelector("engelsoft-threadwatch-panel").load();});
+    await page.evaluate(()=>{window.showTopology();window.resetStream();});
     await page.locator('.mesh-node.dual[data-column="1"]').first().waitFor();
     assert.equal(await page.locator(".mesh-node.dual").count(),3);
+    await page.locator("#layers").click();
+    await page.locator("#arrange").selectOption("area");
+    assert.ok(await page.locator(".diag-section").count()>1);
+    await page.locator("#layers").click();
+    await page.locator("#arrange").selectOption("");
+    await page.locator("#layers").click();
+    await page.locator('[data-action=edit]').click();
+    const card=page.locator('[data-drag-device=sensor1]');
+    const box=await card.boundingBox();
+    await page.mouse.move(box.x+50,box.y+30);
+    await page.mouse.down();
+    await page.mouse.move(box.x+90,box.y+30,{steps:4});
+    await page.mouse.up();
+    assert.ok(Math.abs((await card.boundingBox()).x-box.x-40)<2);
+    await page.locator("#layers").click();
+    await page.locator('[data-action=reset]').click();
+    await page.locator("#layers").click();
+    await page.locator('[data-action=edit]').click();
+    const hit=await page.evaluate(()=>{
+      const dash=document.querySelector("engelsoft-threadwatch-panel").dashboard;
+      const canvas=dash.shadowRoot.querySelector(".mesh-stage canvas");
+      const rect=canvas.getBoundingClientRect();
+      return dash.meshGraph.lines.map(({badge:b})=>({x:rect.x+b.x,y:rect.y+b.y})).find(p=>dash.shadowRoot.elementFromPoint(p.x,p.y)===canvas);
+    });
+    await page.mouse.move(hit.x,hit.y);
+    await page.locator("#link-hover").waitFor();
+    await page.mouse.click(hit.x,hit.y);
+    await page.locator(".drawer").waitFor();
+    await page.locator(".drawer [data-action=close]").click();
+    await page.locator("#layers").click();
+    await page.locator('[data-action=mode][data-value=dependencies]').click();
+    await page.locator('.mesh-node[data-column="1"]').first().click({button:"right"});
+    await page.locator('[data-action=stop]').click();
+    await page.locator("#layers").click();
+    await page.locator('[data-action=mode][data-value=network]').click();
+    await page.locator('[data-drag-device=sensor1]').click({modifiers:["Shift"]});
+    assert.match(await page.locator(".drawer").innerText(),/Letzte Abfrage.*\nLetzte Messung.*\nNächste Abfrage/);
+    await page.evaluate(()=>window.sendActivity({id:"sensor1",out:false,ms:82,at:Date.now()/1000}));
+    assert.match(await page.locator("#pulse-live").innerText(),/82 ms/);
+    await page.locator('.drawer [data-action=favorite]').click();
+    await page.locator('.drawer [data-action=close]').click();
+    await page.locator('[data-tab=stats]').click();
+    await page.locator('[data-action=range][data-value="720"]').click();
+    await page.getByText("-65.0",{exact:true}).waitFor();
+    await page.locator('[data-tab=mesh]').click();
     const standby=page.locator(".mesh-node.dual[data-column='0']");
     assert.match(await standby.innerText(),/Standby/);
     assert.match(await standby.innerText(),/Aktuell Endgerät/);
@@ -317,6 +392,8 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     await page.locator("#fullscreen").click();
     await page.waitForFunction(()=>!document.fullscreenElement);
     await page.locator("#time-toggle").click();
+    await page.locator("[data-action=compare]").click();
+    await page.getByText("Keine Unterschiede",{exact:false}).first().waitFor();
     await page.locator("#play").click();
     await page.getByText("Past sensor",{exact:true}).waitFor();
     assert.equal(await reserve.count(),0);
@@ -438,11 +515,88 @@ panel.hass={themes:{darkMode:true},callWS:async message=>{
     await page.locator('.mesh-node.dual[data-column="1"]').first().click();
     await hover.waitFor({state:"hidden"});
     assert.equal(await page.locator(".mesh-detail").count(),0);
+    await page.evaluate(()=>{
+      window.mockData.discovery.services=[{id:"gw",name:"Test gateway",kind:"border_router",
+        addresses:["192.0.2.1"],host:"test.local",activity:{state:"exchange",tx:3,rx:2,
+          replies:2,other:1,last:1700000000,via:"Other gateway"}}];
+      window.resetStream();
+    });
+    const gateway=page.locator(".mesh-node").filter({hasText:"Test gateway"});
+    await gateway.locator(".br-activity").waitFor();
+    await gateway.click();
+    await hover.waitFor();
+    assert.match(await hover.innerText(),/Return traffic observed/);
+    assert.match(await hover.innerText(),/Other gateway/);
+    await gateway.click();
+    await page.evaluate(()=>{
+      window.mockData.devices.find(d=>d.id==="plug1").thread.role=6;
+      window.resetStream();
+    });
+    const crown=page.locator("[data-drag-device=plug1] .part-leader");
+    await crown.waitFor({timeout:3000});
+    assert.match(await crown.getAttribute("style"),/muted/);
+    await page.evaluate(()=>{
+      window.mockData.devices.find(d=>d.id==="plug1").thread.role=5;
+      window.resetStream();
+    });
+    await crown.waitFor({state:"detached",timeout:3000});
+    await page.evaluate(()=>{
+      window.mockData.devices.find(d=>d.id==="plug1").thread.role=6;
+      window.mockData.partitions=[{network:"TEST",state:"persistent",scans:3,groups:[
+        {id:"00000001",members:[{id:"sensor1",leader:false}]},
+        {id:"00000002",members:[{id:"plug1",leader:true,tone:"bad",best:-95,changes:3}]}]}];
+      window.resetStream();
+    });
+    await page.getByText(/Persistent split/).waitFor();
+    assert.match(await page.locator(".scope-chip").last().getAttribute("title"),/Persistently weak router link.*-95 dBm/);
+    assert.match(await crown.getAttribute("style"),/bad/);
+    const chip=page.locator(".scope-chip").first();
+    await chip.click();
+    assert.equal(await chip.getAttribute("aria-pressed"),"true");
+    await chip.click();
     await page.getByRole("button",{name:"Thread",exact:true}).click();
     await page.getByText("Reported partitions",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Events",exact:true}).click();
     await page.getByText("Event log",{exact:true}).waitFor();
+    await page.locator("[data-tab=mesh]").click();
+    const layer=async key=>{
+      await page.locator("#layers").click();
+      await page.locator('#map-options [data-visual="'+key+'"]').click();
+    };
+    await layer("demo");
+    assert.equal(await page.locator(".mesh-node").count(),7);
+    await layer("heat");
+    await layer("latency");
+    await layer("fit");
+    await layer("fit");
+    const png=page.waitForEvent("download");
+    await layer("png");
+    assert.equal(fs.readFileSync(await (await png).path()).subarray(1,4).toString(),"PNG");
+    await layer("wall");
+    await page.locator("#exit-wall").click();
+    const download=page.waitForEvent("download");
+    await layer("report");
+    const report=fs.readFileSync(await (await download).path(),"utf8");
+    assert.doesNotMatch(report,/Flurlicht|Steckdose|Studio|0x/);
+    await page.keyboard.press("Escape");
+    await page.locator(".mesh-card [data-visual=demo]").click();
+    await page.evaluate(async()=>{
+      await import("/cards.js");
+      const card=document.createElement("threadwatch-device");
+      card.setConfig({device_id:"sample"});
+      card.hass={language:"fr",callWS:async()=>({device:{id:"sample",name:"Test card",status:"online"},hours:{}})};
+      document.body.append(card);
+    });
+    await page.locator("threadwatch-device strong").waitFor();
+    await page.evaluate(()=>document.querySelector("threadwatch-device").remove());
     assert.deepEqual(errors,[]);
-    console.log("Cache-first startup, snapshot-only polling, incremental nodes/canvas, manual scan status, status strip, drag highlight, drop confirmation, reserve popover, light/dark and narrow layout passed.");
+    assert.equal(await page.evaluate(()=>{
+      const panel=document.querySelector("engelsoft-threadwatch-panel");
+      window.pushHistory();
+      const last=panel.dashboard.live.history.at(-1).time;
+      panel.remove();
+      return last==="sample"&&window.cancelled;
+    }),true);
+    console.log("Cache-first startup, WebSocket deltas, incremental nodes/canvas, manual scan status, status strip, drag highlight, drop confirmation, reserve popover, light/dark and narrow layout passed.");
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

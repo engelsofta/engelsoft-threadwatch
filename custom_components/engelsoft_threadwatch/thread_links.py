@@ -93,7 +93,8 @@ def fallback_sample(attributes, previous):
     return cached, None, None, None
 
 
-async def read_thread_samples(sources, previous, is_reserved, stamp, *, timeout_seconds=7):
+async def read_thread_samples(sources, previous, is_reserved, stamp, *, timeout_seconds=7,
+                              on_attempt=None):
     """Read each available node independently, without starving queued nodes."""
     nodes = {(client, node.node_id): (node, attrs) for client, node, attrs in sources.values()}
     device_ids = {(client, node.node_id): device_id for device_id, (client, node, _) in sources.items()}
@@ -117,6 +118,8 @@ async def read_thread_samples(sources, previous, is_reserved, stamp, *, timeout_
             if is_reserved(device_ids[key]) or not node.available:
                 return
             attempted += 1
+            if on_attempt:
+                on_attempt(key)
             try:
                 async with asyncio.timeout(timeout_seconds):
                     values = await client.read_attribute(node_id, paths)
@@ -144,7 +147,7 @@ async def read_thread_samples(sources, previous, is_reserved, stamp, *, timeout_
 
     return samples, {"attempted": attempted, "confirmed": confirmed}
 
-def current_report(attributes, reading, now):
+def current_report(attributes, reading, now, max_age=300):
     """Use a direct sample only while HA's diagnostic snapshot is unchanged."""
     cached = thread_report(attributes)
     if not reading or cached != reading[0]:
@@ -152,7 +155,7 @@ def current_report(attributes, reading, now):
     _, taken, stamp, values = reading
     if values is None:
         return cached, None, True
-    stale = taken is None or now - taken >= 300
+    stale = taken is None or now - taken >= max_age
     live = {k: v for k, v in attributes.items() if k not in ("0/53/7", "0/53/8", "0/53/64")}
     live.update(values)
     return thread_report(live), stamp, stale
@@ -308,7 +311,7 @@ def attach_thread_links(devices, reports, services):
                 else:
                     name = f"Thread-Nachbar {row['address']:016X}"
                 links.append({key: row[key] for key in ("lqi", "rssi", "last_rssi", "age")} |
-                             {"name": name, "router": router,
+                             {"name": name, "router": router, "child": row["child"],
                               "parent": not row["child"] and router is not None and router == parent_id,
                               "quality": _quality(row), "weak": _quality(row) == "weak"})
 

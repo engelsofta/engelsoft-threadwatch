@@ -56,12 +56,14 @@ def record(frames, snapshot):
                           [path.get("routers") for path in t.get("paths", [])]])
     routers = [s for s in snapshot["discovery"]["services"] if s["kind"] == "border_router"]
     signature.append(sorted(s["id"] for s in routers))
+    signature.append([(n["network"], n["state"], n["groups"]) for n in snapshot.get("partitions", [])])
     key = zlib.crc32(json.dumps(signature).encode())
     if frames and frames[-1]["key"] == key and now - frames[-1]["ts"] < 300:
         return frames
     if frames and frames[-1]["time"] == stamp:
         frames.pop()
     data = {"updated_at": stamp, "devices": devices, "discovery": {"services": routers},
+            "partitions": snapshot.get("partitions", []),
             "health": snapshot["health"], "radio": snapshot["radio"]}
     payload = base64.b64encode(zlib.compress(json.dumps(data).encode(), 3)).decode()
     offline = {d["id"] for d in devices if d["status"] == "offline"}

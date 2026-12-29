@@ -28,6 +28,7 @@ def clean_cached_snapshot(saved):
 
 class ScanLoop:
     def __init__(self, scan, interval=60):
+        self.on_finish = lambda: None
         self.scan = scan
         self.interval = interval
         self.wake = asyncio.Event()
@@ -46,12 +47,15 @@ class ScanLoop:
         return self.running or self.wake.is_set()
 
     async def run(self):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.interval
         try:
             while True:
                 try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=self.interval)
+                    await asyncio.wait_for(self.wake.wait(), timeout=max(0.001, deadline - loop.time()))
                 except TimeoutError:
                     pass
+                scheduled = not self.wake.is_set()
                 self.wake.clear()
                 self.running = True
                 try:
@@ -62,6 +66,9 @@ class ScanLoop:
                     _LOGGER.exception("ThreadWatch background scan failed")
                 finally:
                     self.running = False
+                    if scheduled:
+                        deadline = loop.time() + self.interval
+                    self.on_finish()
         finally:
             self.wake.clear()
 

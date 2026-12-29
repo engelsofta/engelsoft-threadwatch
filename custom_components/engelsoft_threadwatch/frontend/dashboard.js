@@ -1,8 +1,10 @@
-import {insights} from "./insights.js?v=0.1.45";
-import {deviceHover} from "./device-hover.js?v=0.1.45";
-import {tr, locale, setLanguage, diagnosticText} from "./i18n.js?v=0.1.45";
+import {Visual,visualStyles} from "./visual.js?v=0.1.55";
+import {Diagnostics,evidence,styles as diagnosticStyles} from "./diagnostics.js?v=0.1.55";
+import {insights} from "./insights.js?v=0.1.55";
+import {deviceHover, activityLabel, leaderLabel, confirmedLeader} from "./device-hover.js?v=0.1.55";
+import {tr, locale, setLanguage, diagnosticText} from "./i18n.js?v=0.1.55";
 /** ThreadWatch shared UI -- local data only, no CDN. */
-import {bestPath, connectionChanges, drawTopology, focusPath, linkTitle, reportedConnections, routerState, topology} from "./mesh.js?v=0.1.45";
+import {bestPath, connectionChanges, drawTopology, focusPath, linkAt, reportedConnections, routerState, topology} from "./mesh.js?v=0.1.55";
 const esc = value => String(value ?? "–").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const stamp = value => value ? new Date(value).toLocaleString(locale(), {dateStyle:"short", timeStyle:"medium"}) : "–";
 const val = value => value === null || value === undefined ? "–" : esc(value);
@@ -272,6 +274,7 @@ input,select{border:1px solid var(--border);background:var(--bg);color:inherit;b
 .mesh-node .mesh-icon {display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:var(--control);color:var(--accent)}
 .mesh-node strong,.mesh-node small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mesh-node strong {font-size:12px}
+.br-activity {display:inline-block;width:6px;height:6px;margin:0 6px 2px 0;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 10%,transparent)}
 .mesh-node[data-column="1"] {--tone:var(--accent)}
 .mesh-node[data-column="2"] {--tone:var(--accent)}
 .mesh-node .mesh-icon {color:var(--tone,var(--mesh-icon));background:color-mix(in srgb,currentColor 9%,transparent)}
@@ -306,6 +309,24 @@ input,select{border:1px solid var(--border);background:var(--bg);color:inherit;b
   box-shadow:0 18px 48px rgba(0,0,0,.42),inset 0 1px rgba(255,255,255,.09);
   backdrop-filter:blur(28px);color:var(--text);font-size:12px}
 .mesh-hover[hidden]{display:none}
+.link-hover {width:min(330px,calc(100vw - 24px));padding:15px 17px;line-height:1.4;
+  overflow-wrap:anywhere;letter-spacing:normal}
+.link-reading+.link-reading {border-top:1px solid var(--border);margin-top:12px;padding-top:12px}
+.link-route {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:9px;
+  font-size:13px;font-weight:600;line-height:1.25}
+.link-route span:last-child {text-align:right}
+.link-route b {font-size:17px;color:var(--accent)}
+.link-metrics {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:9px 0;
+  font-variant-numeric:tabular-nums}
+.link-metrics div {display:flex;align-items:baseline;gap:6px;padding:6px 10px;
+  border-radius:9px;background:color-mix(in srgb,var(--muted) 10%,transparent)}
+.link-metrics strong {font-size:16px;font-weight:600}
+.link-metrics small,.link-details {font-size:11px;color:var(--muted)}
+.link-metrics .signal {color:var(--signal);background:color-mix(in srgb,var(--signal) 11%,transparent)}
+.link-metrics .signal small {color:inherit}
+.link-details {display:grid;gap:2px}
+.link-note {margin-top:10px;color:var(--redundant);font-size:11px}
+.link-reading .hover-kind {display:block;margin-bottom:5px}
 .light .mesh-hover {background:linear-gradient(145deg,rgba(255,255,255,.97),rgba(238,240,244,.97));
   border-color:rgba(95,108,128,.25);box-shadow:0 15px 40px rgba(42,55,71,.21),inset 0 1px white}
 .hover-head {padding:2px 1px 3px}
@@ -362,6 +383,17 @@ input,select{border:1px solid var(--border);background:var(--bg);color:inherit;b
 .hover-no-data ha-icon {width:17px;height:17px;--mdc-icon-size:17px}
 @media(max-height:500px){.mesh-hover {max-height:calc(100dvh - 16px);padding:10px}.hover-chart{max-height:75px}.hover-detail{display:none}}
 .mesh-node .dot {width:5px;height:5px;margin:0;background:currentColor}
+.partition-strip,.part-line,.scope-chip {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.partition-strip {font-size:11px;color:var(--muted);gap:7px 16px;margin-bottom:10px;padding-bottom:9px;border-bottom:1px solid color-mix(in srgb,var(--accent) 23%,transparent)}
+.part-line>span {font-weight:550}
+.scope-chip {font:11px ui-monospace,monospace;gap:6px;border:1px solid var(--border);background:var(--control);border-radius:8px;color:inherit;padding:5px 8px;cursor:pointer}
+.scope-chip:hover,.scope-chip[aria-pressed=true] {border-color:var(--group);background:color-mix(in srgb,var(--group) 14%,transparent)}
+.scope-chip i {width:6px;height:6px;border-radius:50%;background:var(--group)}
+.scope-chip b {font-weight:600;border-left:1px solid var(--border);padding-left:6px}
+.scope-chip ha-icon,.mesh-node .part-leader {--mdc-icon-size:14px;color:var(--accent)}
+.mesh-node .part-leader {position:absolute;top:3px;right:6px;line-height:14px}
+.mesh-node .part-rail {position:absolute;left:3px;top:20%;bottom:20%;width:3px;border-radius:3px;background:var(--group)}
+@media(max-width:650px){.scope-chip {min-height:32px}.part-line{gap:5px}.part-pending{font-size:10px}}
 .mesh-legend {display:flex;gap:7px 14px;flex-wrap:wrap;margin:0 0 12px;color:var(--muted);font-size:10.5px}
 .mesh-legend span {display:inline-flex;align-items:center;gap:6px}
 .mesh-legend i {width:17px;border-top:1px solid currentColor}
@@ -515,9 +547,9 @@ input,select{border:1px solid var(--border);background:var(--bg);color:inherit;b
 `;
 const scoreTone=score=>score==null?"muted":score>=90?"good":score>=70?"warn":"bad";
 const themeQuery = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
-const navIcons = {mesh:"lan-connect",thread:"lan",events:"history"};
+const navIcons = {mesh:"lan-connect",thread:"lan",events:"history",stats:"chart-line"};
 export class ThreadWatchDashboard extends HTMLElement {
-  constructor(){super();this.zoom=1;this.sequence=0;this.attachShadow({mode:"open"});this.tab="mesh";
+  constructor(){super();this.diag=new Diagnostics(this);this.visual=new Visual(this);this.zoom=1;this.sequence=0;this.attachShadow({mode:"open"});this.tab="mesh";
     this.filter="";this.status="all";this.range="24";this.data=null;this.error="";this.busy=false;this.reserveOpen=false;}
   connectedCallback(){
     this.onSystemTheme = () => {if(this.darkMode===undefined)this.render();};
@@ -528,18 +560,25 @@ export class ThreadWatchDashboard extends HTMLElement {
     this.shadowRoot.addEventListener("scroll",this.hideHoverOnScroll,true);
     window.addEventListener("scroll",this.hideHoverOnScroll,true);
     window.addEventListener("resize",this.hideHoverOnScroll);
-    this.hideHoverOnEscape=e=>{if(e.key==="Escape")this.hideDeviceHover();};
+    this.hideHoverOnEscape=e=>{
+      if(e.key!=="Escape")return;
+      if(this.diag.selected||this.diag.link)this.diag.action("close");
+      this.hideDeviceHover();
+    };
     window.addEventListener("keydown",this.hideHoverOnEscape);
     this.render();
   }
-  disconnectedCallback(){window.removeEventListener("resize",this.onScreenResize);this.stopPlayback();this.sequence++;this.hideDeviceHover();this.shadowRoot.removeEventListener('scroll',this.hideHoverOnScroll,true);window.removeEventListener('scroll',this.hideHoverOnScroll,true);window.removeEventListener('resize',this.hideHoverOnScroll);window.removeEventListener('keydown',this.hideHoverOnEscape);clearTimeout(this.reserveFeedbackTimer);this.meshResize?.disconnect();themeQuery?.removeEventListener("change",this.onSystemTheme);cancelAnimationFrame(this.meshFrame);}
+  disconnectedCallback(){this.visual.stop();window.removeEventListener("resize",this.onScreenResize);this.stopPlayback();this.sequence++;this.hideDeviceHover();this.shadowRoot.removeEventListener('scroll',this.hideHoverOnScroll,true);window.removeEventListener('scroll',this.hideHoverOnScroll,true);window.removeEventListener('resize',this.hideHoverOnScroll);window.removeEventListener('keydown',this.hideHoverOnEscape);clearTimeout(this.reserveFeedbackTimer);this.meshResize?.disconnect();themeQuery?.removeEventListener("change",this.onSystemTheme);cancelAnimationFrame(this.meshFrame);}
   set language(value){if(setLanguage(value))this.render();}
   set theme(darkMode){if(this.darkMode!==darkMode){this.darkMode=darkMode;this.render();}}
   set snapshot(data){
     if(!data)return;
-    if(!data.at)this.live=data;
+    if(!data.at&&data.version!=="Demo"){
+      this.live=data;
+      if(this.demo)return;
+    }
     if(this.replay&&!data.at)return;
-    const {scan,history,events,...content}=data;
+    const {scan,history,events,updated_at,...content}=data;
     const signature=JSON.stringify([content,history?.length,history?.at(-1),events?.length,events?.at(-1)]);
     if(signature===this.snapshotSignature&&!this.error){
       this.data=data;
@@ -549,7 +588,9 @@ export class ThreadWatchDashboard extends HTMLElement {
     this.snapshotSignature=signature;
     this.advice=insights(data,data.at??Date.now());
     const now=performance.now();
-    const connections=reportedConnections(topology((data.devices||[]).filter(d=>!d.reserve),false));
+    const analysis=topology((data.devices||[]).filter(d=>!d.reserve),true,data.discovery?.services||[]);
+    this.advice.push(...evidence(data,analysis));
+    const connections=reportedConnections(analysis);
     const changes=connectionChanges(this.meshConnections,connections,now);
     this.meshChanges=new Map([...(this.meshChanges||[])].filter(([,start])=>now-start<3000));
     for(const [key,start] of changes)this.meshChanges.set(key,start);
@@ -578,6 +619,7 @@ export class ThreadWatchDashboard extends HTMLElement {
     const status=this.shadowRoot.getElementById("scan-status");
     const refresh=this.shadowRoot.getElementById("refresh");
     if(!status||!refresh)return;
+    if(this.demo){refresh.disabled=true;status.textContent="Demo";return;}
     if(this.replay){refresh.disabled=true;status.textContent=tr("Historische Ansicht","Historical view");return;}
     const running=Boolean(this.busy||s?.running);
     const parts=[];
@@ -602,7 +644,7 @@ export class ThreadWatchDashboard extends HTMLElement {
     const rows=(h.findings||[]).filter(f=>score||f.level!=="info").concat(score?[]:this.advice||[]);
     const title=score?"Health Score · "+(h.score??"–")+" / 100":tr("Aktive Befunde","Active findings");
     return '<section class="card"><h2>'+title+'</h2>'+(score?tr('<p class="meta">Startwert 100 · Abzüge nach Befund · Minimum 0. Fehlende Messbereiche zählen nicht als Störung.</p>','<p class="meta">Starts at 100 · deductions per finding · minimum 0. Missing measurements are not counted as issues.</p>'):'')+
-      (rows.length?rows.map(f=>'<div class="finding '+esc(f.level)+'"><div class="lead"><b>'+esc(diagnosticText(f.title))+'</b>'+(score?'<b>−'+esc(f.points??0)+'</b>':tag(f.level))+'</div>'+esc([f.subject,diagnosticText(f.detail),f.code==="radio_overlap"?(this.data.radio?.overlaps||[]).map(o=>o.a.replace("WLAN",tr("WLAN","Wi-Fi"))+" ↔ "+o.b).join(", "):null].filter(Boolean).join(" · "))+'</div>').join(""):empty(tr("Keine aktiven Befunde.","No active findings.")))+'</section>';
+      (rows.length?rows.map(f=>'<div class="finding '+esc(f.level)+'"><div class="lead"><b>'+esc(diagnosticText(f.title))+'</b>'+(score?'<b>−'+esc(f.points??0)+'</b>':tag(f.level))+'</div>'+esc([f.subject,diagnosticText(f.detail),f.code==="radio_overlap"?(this.data.radio?.overlaps||[]).map(o=>o.a.replace("WLAN",tr("WLAN","Wi-Fi"))+" ↔ "+o.b).join(", "):null].filter(Boolean).join(" · "))+' '+this.diag.focusButton(f)+'</div>').join(""):empty(tr("Keine aktiven Befunde.","No active findings.")))+'</section>';
   }
   reservePopover(rows){
     const content=rows.map(d=>'<article class="reserve-entry"><div class="reserve-info"><strong>'+esc(d.name)+'</strong><span class="meta">'+esc(d.area||d.model||"")+(d.area||d.model?" · ":"")+txt(d.status)+'</span>'+(d.reserve_returned?'<span class="reserve-return '+(d.status==="partial"?"partial":"")+'">'+(d.status==="partial"?tr("Wieder teilweise erreichbar","Partially reachable again"):tr("Wieder erreichbar","Reachable again"))+'</span>':'')+'</div><button type="button" class="button" data-reserve-id="'+esc(d.id)+'" '+(this.reserveBusy?"disabled":"")+tr('>Einwechseln</button></article>','>Reactivate</button></article>')).join("");
@@ -631,7 +673,7 @@ export class ThreadWatchDashboard extends HTMLElement {
   }
   meshTools(){
     const tool=(id,icon,label)=>'<button type="button" class="button" id="'+id+'" title="'+label+'" aria-label="'+label+'"><ha-icon icon="mdi:'+icon+'"></ha-icon></button>';
-    return '<div class="mesh-tools">'+tool("zoom-out","minus",tr("Verkleinern","Zoom out"))+
+    return '<div class="mesh-tools">'+this.diag.layers()+tool("zoom-out","minus",tr("Verkleinern","Zoom out"))+
       '<button class="button" id="zoom-reset">'+Math.round(this.zoom*100)+'%</button>'+
       tool("zoom-in","plus",tr("Vergrößern","Zoom in"))+tool("time-toggle","history",tr("Mesh-Zeitreise","Mesh history"))+
       tool("fullscreen","fullscreen",tr("Vollbild","Fullscreen"))+'</div>';
@@ -652,6 +694,7 @@ export class ThreadWatchDashboard extends HTMLElement {
   }
   exitTimeline(){
     this.sequence++;this.stopPlayback();this.frames=null;this.replay=false;this.timeError="";
+    this.diag.before=this.diag.after=null;this.diag.comparison="";this.diag.message="";
     this.meshConnections=null;this.meshChanges=new Map();
     this.snapshotSignature=null;
     if(this.live)this.snapshot=this.live;
@@ -697,6 +740,7 @@ export class ThreadWatchDashboard extends HTMLElement {
       const factor=Math.max(.5,Math.min(2,Math.round((step?this.zoom+step:1)*10)/10));
       if(factor===this.zoom)return;
       const previous=this.meshGraph;
+      this.visual.fitted=false;
       this.zoom=factor;
       byId("zoom-reset").textContent=Math.round(factor*100)+"%";
       if(!viewport)return;
@@ -709,7 +753,7 @@ export class ThreadWatchDashboard extends HTMLElement {
       this.render(true);
       viewport.scrollTo(fx*this.meshGraph.width-x,82+row*this.meshGraph.pitch-y);
     };
-    if(viewport)viewport.onwheel=e=>{if(e.ctrlKey){e.preventDefault();zoom(e.deltaY<0 ? .1 : -.1,e);}};
+    if(viewport)viewport.onwheel=e=>{if(e.ctrlKey||e.altKey||this.diag.edit){e.preventDefault();zoom(e.deltaY<0 ? .1 : -.1,e);}};
     byId("zoom-in").onclick=()=>zoom(.1);
     byId("zoom-out").onclick=()=>zoom(-.1);
     byId("zoom-reset").onclick=()=>zoom(0);
@@ -730,12 +774,55 @@ export class ThreadWatchDashboard extends HTMLElement {
       this.seek(this.position>=this.frames.length-1?0:this.position+1);
     };
   }
+  partitionStrip(){
+    const nets=this.data.partitions||[];
+    const colors=["#95b8e4","#d8a1cd","#80cabb","#e6af79","#b1a3e5"];
+    const members=new Map();
+    const lines=nets.map((net,index)=>{
+      const labels={
+        single:tr("Gemeinsame Partition","Shared partition"),
+        limited:tr("Nur eine Messung","One device measured"),
+        split:tr("Mehrere Partitionen","Multiple partitions"),
+        persistent:tr("Anhaltende Aufteilung","Persistent split")
+      };
+      const tone={single:"good",limited:"muted",split:"warn",persistent:"bad"}[net.state]||"muted";
+      const items=net.groups.map((g,i)=>{
+        const color=colors[i%colors.length];
+        const scope=net.network+"/"+g.id;
+        const leaders=[];
+        const leader=g.members.find(m=>m.leader);
+        const tone=leader?.tone||"muted";
+        for(const m of g.members){
+          members.set(m.id,{scope,color,leader:m.leader,tone,health:leaderLabel(leader),grouped:net.groups.length>1});
+          if(m.leader)leaders.push(this.data.devices.find(d=>d.id===m.id)?.name||"Leader");
+        }
+        const hint=tr("Partition filtern","Filter partition")+" · "+scope+(leaders.length?" · Leader "+leaders.join(", ")+" / "+leaderLabel(leader):"");
+        return '<button type="button" class="scope-chip" style="--group:'+color+'" data-scope="'+esc(scope)+'" title="'+esc(hint)+'" aria-label="'+esc(hint)+'" aria-pressed="'+(this.filter===scope)+'">'+
+          '<i></i>'+esc(g.id)+'<b>'+g.members.length+'</b>'+(leaders.length?'<ha-icon style="color:var(--'+tone+')" icon="mdi:crown-outline"></ha-icon>':'')+'</button>';
+      }).join("");
+      return '<div class="part-line"><span style="color:var(--'+tone+')" title="'+esc(net.network)+'">'+
+        (nets.length>1?esc(net.network.slice(-6))+" · ":"")+labels[net.state]+
+        (net.scans?" · "+net.scans+"×":"")+'</span>'+items+'</div>';
+    });
+    const total=this.data.devices.filter(d=>!d.reserve&&d.thread).length;
+    const fallback=this.data.devices.filter(d=>confirmedLeader(d)&&!members.get(d.id)?.leader);
+    for(const device of fallback){
+      lines.push('<span class="part-pending"><ha-icon style="--mdc-icon-size:14px" icon="mdi:crown-outline"></ha-icon> Leader '+esc(device.name)+' \u00b7 '+tr("Partitionszuordnung offen","Partition pending")+'</span>');
+    }
+    if(total&&!fallback.length&&![...members.values()].some(m=>m.leader)){
+      lines.push('<span class="part-pending">'+tr("Leader aktuell unbekannt","Leader currently unknown")+'</span>');
+    }
+    if(total>members.size)lines.push('<span class="part-pending">'+(total-members.size)+' '+tr("ohne aktuelle Bestätigung","without current confirmation")+'</span>');
+    return {members,html:lines.length?'<div class="partition-strip">'+lines.join("")+'</div>':""};
+  }
   mesh(){
+    const strip=this.partitionStrip();
     const all=this.data.devices||[];
     const active=all.filter(d=>!d.reserve);
     const bench=all.filter(d=>d.reserve);
     const build=visible=>topology(active,true,this.data.discovery?.services||[],this.meshWidth,visible,this.zoom);
     const full=build();
+    this.diag.prepare(full);
     const filter=this.status;
     const offline=[...full.nodes.values()].filter(n=>n.device?.status==="offline").map(n=>n.key);
     const groups={offline,weak:[...full.weakPaths.keys()],border:full.columns[2].map(n=>n.key)};
@@ -749,30 +836,33 @@ export class ThreadWatchDashboard extends HTMLElement {
       ["issues",tr("Störungen","Issues"),this.warnings,"alert-circle-outline",this.warnings?"bad":"good"]
     ].map(([id,label,count,icon,tone])=>'<button type="button" class="mesh-tile" data-filter-mesh="'+id+'" aria-pressed="'+((this.panel||filter)===id)+'" style="--tone:var(--'+tone+')"><ha-icon aria-hidden="true" icon="mdi:'+icon+'"></ha-icon><span class="tile-label">'+label+'</span><span class="tile-value"><b>'+count+'</b>'+(id==="all"?'<span class="tile-note">'+tr('inkl. <span>Thread-Router</span>','incl. <span>Thread routers</span>')+'</span>':'')+'</span></button>').join("");
     const reserveTile='<button type="button" class="mesh-tile reserve-tile'+(this.reserveFeedback?" drop-confirmed":"")+'" id="reserve-tile" data-filter-mesh="reserve" data-reserve-drop="true" aria-haspopup="dialog" aria-controls="reserve-popover" aria-expanded="'+this.reserveOpen+tr('" title="Gerät hier ablegen oder Reserve öffnen"><ha-icon aria-hidden="true" icon="mdi:archive-outline"></ha-icon><span class="tile-label">Reserve</span><span class="drop-label">Hier ablegen</span><b>','" title="Drop device here or open reserve"><ha-icon aria-hidden="true" icon="mdi:archive-outline"></ha-icon><span class="tile-label">Reserve</span><span class="drop-label">Drop here</span><b>')+bench.length+'</b></button>';
-    const filters=tr('<div class="filters"><input id="filter" type="search" placeholder="Gerät, Raum, Modell, Parent oder Entität suchen" aria-label="Geräte suchen" value="','<div class="filters"><input id="filter" type="search" placeholder="Search device, room, model, parent or entity" aria-label="Search devices" value="')+esc(this.filter)+tr('"><select id="status" aria-label="Geräte filtern">','"><select id="status" aria-label="Filter devices">')+["all","weak","border","online","offline","partial","unknown"].map(v=>'<option value="'+v+'" '+(v===this.status?"selected":"")+'>'+ (v==="all"?tr("Alle aktiven Geräte","All active devices"):v==="weak"?tr("Schwacher Pfad","Weak path"):v==="border"?"Border Router":txt(v))+'</option>').join("")+'</select></div>';
-    const header='<div class="status-region"><div class="mesh-tiles">'+tiles+(this.replay?'':reserveTile)+'</div>'+ (this.replay?'':this.reservePopover(bench))+'</div>'+(this.panel?this.panel==="score"?this.healthChart()+this.findings(true):this.findings(false):"")+
-      '<div class="tools">'+filters+this.meshTools()+'</div>'+this.timeBar();
+    const filters=tr('<div class="filters"><input id="filter" type="search" placeholder="Gerät, Raum, Modell, Parent oder Entität suchen" aria-label="Geräte suchen" value="','<div class="filters"><input id="filter" type="search" placeholder="Search device, room, model, parent or entity" aria-label="Search devices" value="')+esc(this.filter)+tr('"><select id="status" aria-label="Geräte filtern">','"><select id="status" aria-label="Filter devices">')+["all","weak","border","online","offline","partial","unknown"].map(v=>'<option value="'+v+'" '+(!this.diag.group&&v===this.status?"selected":"")+'>'+ (v==="all"?tr("Alle aktiven Geräte","All active devices"):v==="weak"?tr("Schwacher Pfad","Weak path"):v==="border"?"Border Router":txt(v))+'</option>').join("")+this.diag.filterOptions()+'</select></div>';
+    const header='<div class="status-region"><div class="mesh-tiles">'+tiles+(this.replay?'':reserveTile)+'</div>'+ (this.replay?'':this.reservePopover(bench))+'</div>'+(this.panel?this.panel==="score"?this.diag.coverage()+this.healthChart()+this.findings(true):this.findings(false):"")+
+      '<div class="tools">'+filters+this.meshTools()+'</div>'+this.timeBar()+this.diag.compareControls();
     const query=this.filter.trim().toLowerCase();
     const matches=[...full.nodes.values()].filter(n=>{
       const d=n.device;
+      if(!this.diag.matches(n))return false;
       if(groups[filter]?!groups[filter].includes(n.key):filter!=="all"&&d?.status!==filter)return false;
-      return [n.label,n.host,n.network,d?.area,d?.manufacturer,d?.model,d?.thread?.parent,...(d?.entities||[]).map(e=>e.id)].join(" ").toLowerCase().includes(query);
+      return [n.label,n.host,n.network,strip.members.get(d?.id)?.scope,d?.area,d?.manufacturer,d?.model,d?.thread?.parent,...(d?.entities||[]).map(e=>e.id)].join(" ").toLowerCase().includes(query);
     });
     let graph=full;
-    if(filter!=="all"||query){
+    if(filter!=="all"||query||this.diag.group||this.diag.mode==="issues"){
       const visible=new Set(matches.map(n=>n.key));
       if(filter!=="border")for(const {key} of matches){
         for(const peer of focusPath(full,key).nodes)if(full.nodes.get(peer)?.column>0)visible.add(peer);
       }
       graph=build(visible);
     }
+    this.diag.layout(graph);
+    this.visual.prepare(graph);
     this.meshGraph=graph;
     const selected=graph.nodes.get(this.meshSelected);
     if(!selected)this.meshSelected=null;
     if(!graph.nodes.has(this.hoverKey))this.hoverKey=null;
     graph.focus=focusPath(graph,this.hoverKey||this.meshSelected);
     const recent=[...(this.meshChanges||[])].filter(([,start])=>performance.now()-start<3000);
-    const nodes=[...graph.nodes.values()].map(node=>{
+    const nodes=[...graph.nodes.values()].filter(node=>!graph.separateKeys?.has(node.key)).map(node=>{
       const {device,key,x,y,column,label}=node;
       const status=device?.status;
       const count=[...graph.edges.values()].filter(edge=>edge.to===key&&edge.kind==="parent").length;
@@ -787,7 +877,12 @@ export class ThreadWatchDashboard extends HTMLElement {
       const badge=path&&path.tone!=="neutral"?'<span class="route-grade '+path.tone+'-text">'+path.label+(path.alternative?' <span class="warn-text">ⓘ</span>':'')+'</span>':"";
       let title=node.host?label+"\nHostname: "+node.host:label;
       const secondary=status?'<small class="mesh-meta"><span class="node-area">'+[device?.area?esc(device.area):"",count?count+tr(" direkt"," direct"):""].filter(Boolean).join(" · ")+'</span></small>':'<small>'+details+'</small>';
-      let content='<span class="mesh-icon"><ha-icon aria-hidden="true" icon="mdi:'+icon+'"></ha-icon></span><span><strong>'+esc(label)+'</strong>'+secondary+badge+(node.host?'<small class="mesh-host">'+esc(node.host)+'</small>':'')+'</span>';
+      const activity=node.service?.activity;
+      const activityText=activityLabel(activity);
+      const activityTone=activity?.state==="exchange"?"good":activity?.state==="quiet"?"warn":"muted";
+      const indicator=activityText?'<i class="br-activity" aria-label="'+esc(activityText)+'" style="color:var(--'+activityTone+')"></i>':"";
+      if(activityText)title+="\n"+activityText;
+      let content='<span class="mesh-icon"><ha-icon aria-hidden="true" icon="mdi:'+icon+'"></ha-icon></span><span><strong>'+indicator+esc(label)+'</strong>'+secondary+badge+(node.host?'<small class="mesh-host">'+esc(node.host)+'</small>':'')+'</span>';
       if(node.dual){
         const incoming=[...full.edges.values()].filter(e=>e.to===key&&e.kind==="parent");
         const [radio,radioTone,reason]=routerState(device);
@@ -800,22 +895,78 @@ export class ThreadWatchDashboard extends HTMLElement {
         content='<span class="function" style="--state:var(--'+tone+')"><span class="cap"><ha-icon aria-hidden="true" icon="mdi:'+icon+'"></ha-icon>Matter<em>'+esc(device.area||"")+'</em></span><strong>'+esc(label)+'</strong></span>'+
           '<span class="function radio" style="--state:var(--'+radioTone+')"><span class="cap"><ha-icon aria-hidden="true" icon="mdi:access-point-network"></ha-icon>Router</span><span class="state">'+esc(radio)+'</span>'+(sub?'<small>'+esc(sub)+'</small>':badge)+'</span>';
       }
+      const partition=strip.members.get(device?.id);
+      if(partition){
+        title+="\nPartition "+partition.scope.split("/")[1]+(partition.leader?" · Leader / "+partition.health:"");
+        if(partition.grouped)content+='<i class="part-rail" style="--group:'+partition.color+'"></i>';
+      }
+      if(partition?.leader||confirmedLeader(device)){
+        const health=partition?.leader?partition.health:leaderLabel(null);
+        const tone=partition?.leader?partition.tone:"muted";
+        if(!partition?.leader)title+="\nLeader / "+health;
+        content+='<ha-icon aria-hidden="true" class="part-leader" style="color:var(--'+tone+')" title="'+esc(health)+'" icon="mdi:crown-outline"></ha-icon>';
+      }
       if(device?.battery!=null&&device.battery<=20){
         content+='<ha-icon class="low-battery" icon="mdi:battery-alert-variant-outline"></ha-icon>';
         title+=" · "+tr("Batterie","Battery")+" "+device.battery+" %";
       }
       if(!node.dual)title=[title,device?.area,status?labels()[status]:null,path?.description].filter(Boolean).join("\n");
-      return '<button class="mesh-node'+(node.dual?" dual":"")+(changed?" changed":"")+(problems?" problem":"")+'" '+(status?'data-health="'+esc(status)+'" ':'')+'data-column="'+column+'" type="button" '+(device&&!this.replay?'draggable="'+(!this.reserveBusy)+'" data-drag-device="'+esc(device.id)+'"':"")+' data-mesh-node="'+esc(key)+'" aria-pressed="'+(selected===node)+'" aria-label="'+esc(title)+'" style="left:'+x+'px;top:'+y+'px">'+content+'</button>';
+      return '<button class="mesh-node'+(node.dual?" dual":"")+(changed?" changed":"")+(problems?" problem":"")+'" '+(status?'data-health="'+esc(status)+'" ':'')+'data-column="'+column+'" type="button" '+(device&&!this.demo&&!this.replay?'draggable="'+(!this.reserveBusy)+'" data-drag-device="'+esc(device.id)+'"':"")+' data-mesh-node="'+esc(key)+'" aria-pressed="'+(selected===node)+'" aria-label="'+esc(title)+'" '+this.diag.mark(node)+' style="left:'+x+'px;top:'+y+'px">'+content+this.visual.tag(node)+'</button>';
     }).join("");
     const legend=tr('<div class="mesh-legend"><span>◷ Zuletzt bekannt, unbestätigt</span><span><i></i>Parent</span><span>→ Gemeldeter Next Hop</span><span><i class="sample-route"></i>Redundante Route</span><span><i class="sample-neighbor"></i>Funknachbar</span><span class="good-text"><i></i>Gut</span><span class="warn-text"><i></i>Mittel</span><span style="color:var(--redundant)"><i></i>Schwach mit Alternative</span><span class="bad-text"><i></i>Schwach</span><span><i></i>Qualität unbekannt</span></div>','<div class="mesh-legend"><span>◷ Last known, unconfirmed</span><span><i></i>Parent</span><span>→ Reported next hop</span><span><i class="sample-route"></i>Redundant route</span><span><i class="sample-neighbor"></i>Radio neighbor</span><span class="good-text"><i></i>Good</span><span class="warn-text"><i></i>Moderate</span><span style="color:var(--redundant)"><i></i>Weak with alternative</span><span class="bad-text"><i></i>Weak</span><span><i></i>Unknown quality</span></div>');
     const headings=[tr("Matter-Endgeräte","Matter end devices"),tr("Thread-Router","Thread routers"),"Border Router"].map((label,index)=>'<span class="mesh-heading" style="left:'+graph.centers[index]+'px">'+label+'<b>'+graph.columns[index].length+'</b></span>').join("");
-    const stage=nodes?'<div class="mesh-scroll"><div class="mesh-stage" style="width:'+graph.width+'px;height:'+graph.height+'px"><canvas aria-hidden="true" style="width:'+graph.width+'px;height:'+graph.height+'px"></canvas>'+headings+nodes+'</div></div>':empty(filter==="all"?tr("Keine Matter-Geräte gefunden.","No Matter devices found."):tr("Keine Treffer für diesen Filter.","No matches for this filter."));
-    return header+'<div class="mesh-grid"><section class="card mesh-card">'+legend+stage+'</section></div>';
+    const sections=graph.sections.map(s=>'<span class="diag-section" style="top:'+s.top+'px">'+esc(s.label)+'</span>').join("");
+    const stage=nodes?'<div class="mesh-scroll"><div class="mesh-stage" style="width:'+graph.width+'px;height:'+graph.height+'px"><canvas aria-hidden="true" style="width:'+graph.width+'px;height:'+graph.height+'px"></canvas>'+headings+sections+nodes+'</div></div>':this.visual.separate.length?"":empty(filter==="all"?tr("Keine Matter-Geräte gefunden.","No Matter devices found."):tr("Keine Treffer für diesen Filter.","No matches for this filter."));
+    return header+'<div class="mesh-grid"><section class="card mesh-card">'+this.diag.notice()+this.visual.strip()+strip.html+legend+stage+'</section></div>'+this.diag.drawer();
   }
   changeReserve(device_id,reserve){
-    if(this.replay||this.reserveBusy)return;
+    if(this.demo||this.replay||this.reserveBusy)return;
     this.meshSelected=null;
     this.dispatchEvent(new CustomEvent("reserve-change",{detail:{device_id,reserve}}));
+  }
+  bindLinkHover(canvas,viewport){
+    const popup=this.shadowRoot.getElementById("link-hover");
+    let active=null;
+    const hide=()=>{
+      active=null;
+      popup.hidden=true;
+      canvas.style.cursor="";
+    };
+    canvas.onpointerleave=canvas.onpointercancel=viewport.onscroll=hide;
+    canvas.onpointermove=event=>{
+      const edge=linkAt(this.meshGraph,event.offsetX,event.offsetY);
+      if(event.buttons||this.diag.link||!edge||event.pointerType==="touch"||this.dragDevice||this.reserveOpen||this.meshSelected){
+        hide();
+        return;
+      }
+      if(edge!==active){
+        active=edge;
+        canvas.style.cursor="help";
+        const {readings,note}=edge.badge;
+        popup.innerHTML=readings.map(({source,peer,labels,details,value,lqi,quality})=>{
+          const signal=({good:"good",medium:"warn",weak:"bad"})[quality]||"muted";
+          return `<section class="link-reading">
+            <span class="hover-kind">${esc(labels.join(" · "))}</span>
+            <div class="link-route"><span>${esc(source)}</span><b>→</b><span>${esc(peer)}</span></div>
+            <div class="link-metrics">
+              <div><small>LQI</small><strong>${esc(lqi)}</strong></div>
+              <div class="signal" style="--signal:var(--${signal})"><small>RSSI</small>
+                <strong>${esc(value)}</strong><small>dBm</small></div>
+            </div>
+            <div class="link-details">${details.map(text=>`<span>${esc(text)}</span>`).join("")}</div>
+          </section>`;
+        }).join("")+(note?`<div class="link-note">${esc(note)}</div>`:"");
+        popup.hidden=false;
+        popup.style.zoom=1;
+        if(popup.scrollHeight>window.innerHeight-24)popup.style.zoom=(window.innerHeight-26)/popup.scrollHeight;
+      }
+      const {width,height}=popup.getBoundingClientRect();
+      const {clientX:x,clientY:y}=event;
+      const left=x+width+28<=window.innerWidth?x+16:x-width-16;
+      const top=y+height+28<=window.innerHeight?y+16:y-height-16;
+      popup.style.left=Math.max(12,Math.min(window.innerWidth-width-12,left))+"px";
+      popup.style.top=Math.max(12,Math.min(window.innerHeight-height-12,top))+"px";
+    };
   }
   highlightLinks(key){
     this.hoverKey=key;
@@ -843,7 +994,12 @@ export class ThreadWatchDashboard extends HTMLElement {
     const viewport=this.shadowRoot.querySelector(".mesh-scroll")?.getBoundingClientRect();
     const vw=window.innerWidth,vh=window.innerHeight;
     if(r.bottom<0||r.top>vh||r.right<0||r.left>vw||(viewport&&(r.right<=viewport.left||r.left>=viewport.right||r.bottom<=viewport.top||r.top>=viewport.bottom))){this.hideDeviceHover();return;}
-    popup.innerHTML=deviceHover(node,this.meshGraph,this.data);
+    popup.innerHTML=deviceHover(node,this.meshGraph,this.data)+'<button class="button open-diagnosis" style="pointer-events:auto;margin-top:8px">'+tr("Diagnose öffnen","Open diagnostics")+'</button>';
+    popup.querySelector(".open-diagnosis").onclick=()=>{
+      this.diag.selected=this.meshSelected;
+      this.diag.link=null;
+      this.render();
+    };
     popup.hidden=false;
     popup.style.zoom=1;
     if(popup.scrollHeight>vh-24)popup.style.zoom=(vh-26)/popup.scrollHeight;
@@ -857,10 +1013,12 @@ export class ThreadWatchDashboard extends HTMLElement {
     anchor.setAttribute("aria-describedby","mesh-hover");
   }
   drawMesh(){
+    if(document.hidden||!this.isConnected)return;
     const canvas=this.shadowRoot.querySelector(".mesh-stage canvas");
     if(!canvas||!this.meshGraph)return;
     const reduced=globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if(drawTopology(canvas,this.meshGraph,this.hoverKey||this.meshSelected,this.meshChanges||new Map(),performance.now(),reduced)){
+    const changing=drawTopology(canvas,this.meshGraph,this.hoverKey||this.meshSelected,this.meshChanges||new Map(),performance.now(),reduced);
+    if(this.visual.draw(canvas)||changing){
       this.meshFrame=requestAnimationFrame(()=>this.drawMesh());
     }
   }
@@ -943,7 +1101,7 @@ export class ThreadWatchDashboard extends HTMLElement {
   healthChart(){
     return tr('<section class="card section"><div class="cardhead"><h2>Health-Verlauf</h2><select id="range" aria-label="Zeitbereich">','<section class="card section"><div class="cardhead"><h2>Health history</h2><select id="range" aria-label="Time range">')+["1","6","24","48"].map(v=>'<option value="'+v+'" '+(this.range===v?"selected":"")+'>'+v+' h</option>').join("")+'</select></div>'+this.chartMarkup()+'</section>';}
   history(){
-    const e=[...(this.data.events||[])].reverse();return tr('<section class="card"><div class="cardhead"><h2>Ereignisprotokoll</h2><span class="meta">','<section class="card"><div class="cardhead"><h2>Event log</h2><span class="meta">')+e.length+tr(' Ereignisse</span></div>',' Events</span></div>')+(e.length?table([tr("Zeit","Time"),tr("Stufe","Level"),tr("Objekt","Object"),tr("Ereignis","Event")],e.map(x=>[esc(stamp(x.time)),tag(x.level),esc([x.subject,this.data.devices?.find(d=>d.id===x.device_id)?.area].filter(Boolean).join(" · ")),esc(x.kind==="availability"?x.detail.split(" → ").map(v=>labels()[v]??v).join(" → "):diagnosticText(x.detail))])):empty(tr("Noch keine Ereignisse erfasst.","No events recorded yet.")))+'</section>';}
+    const e=[...(this.data.events||[])].filter(x=>!this.diag.eventId||x.device_id===this.diag.eventId).reverse();return tr('<section class="card"><div class="cardhead"><h2>Ereignisprotokoll</h2><span class="meta">','<section class="card"><div class="cardhead"><h2>Event log</h2><span class="meta">')+e.length+tr(' Ereignisse</span></div>',' Events</span></div>')+(this.diag.eventId?this.diag.focusButton({device_id:this.diag.eventId})+' <button class="button" data-action="clear">'+tr("Alle Ereignisse","All events")+'</button>':"")+(e.length?table([tr("Zeit","Time"),tr("Stufe","Level"),tr("Objekt","Object"),tr("Ereignis","Event"),"Mesh"],e.map(x=>[esc(stamp(x.time)),tag(x.level),esc([x.subject,this.data.devices?.find(d=>d.id===x.device_id)?.area].filter(Boolean).join(" · ")),esc(x.kind==="availability"?x.detail.split(" → ").map(v=>labels()[v]??v).join(" → "):diagnosticText(x.detail)),this.diag.focusButton(x)])):empty(tr("Noch keine Ereignisse erfasst.","No events recorded yet.")))+'</section>';}
   draw(){const canvas=this.shadowRoot.getElementById("chart");if(!canvas)return;const ctx=canvas.getContext("2d");if(!ctx)return;
     const rect=canvas.getBoundingClientRect();const w=rect.width,h=rect.height;if(w<10||h<10)return;const ratio=devicePixelRatio||1;canvas.width=w*ratio;canvas.height=h*ratio;ctx.scale(ratio,ratio);
     const palette=getComputedStyle(canvas);
@@ -960,16 +1118,16 @@ export class ThreadWatchDashboard extends HTMLElement {
     const detailState=new Map([...root.querySelectorAll("details[data-key]")].map(x=>[x.dataset.key,x.open]));
     const scrolls=[...root.querySelectorAll(".table-wrap")].map(x=>[x.scrollLeft,x.scrollTop]);
     this.warnings=(d?.health?.findings||[]).filter(f=>f.level!=="info").length+(this.advice||[]).filter(f=>f.level!=="info").length;
-    const tabs=[["mesh","Mesh"],["thread","Thread"],["events",tr("Ereignisse","Events")]];
+    const tabs=[["mesh","Mesh"],["thread","Thread"],["events",tr("Ereignisse","Events")],["stats",tr("Statistik","Statistics")]];
     const meshScroll=root.querySelector(".mesh-scroll");
     const meshPosition=meshScroll?[meshScroll.scrollLeft,meshScroll.scrollTop]:null;
     cancelAnimationFrame(this.meshFrame);
-    const mode = (this.darkMode ?? themeQuery?.matches) ? "dark" : "light";
+    const mode = this.visual.wall?"dark pulse-wall":(this.darkMode ?? themeQuery?.matches) ? "dark" : "light";
     const navigation = tr('<nav aria-label="Diagnosebereiche">','<nav aria-label="Diagnostic sections">')+tabs.map(([k,label])=>'<button data-tab="'+k+'" class="'+(this.tab===k?"active":"")+'" aria-pressed="'+(this.tab===k)+'" aria-label="'+label+'" title="'+label+'">'+('<ha-icon aria-hidden="true" icon="mdi:'+navIcons[k]+'"></ha-icon><span>'+label+'</span>'+(k==="mesh"&&this.warnings?'<b class="nav-count">'+this.warnings+'</b>':''))+'</button>').join("")+'</nav>';
-    const markup='<style>'+styles+'</style><main'+(' class="engelsoft '+mode+(this.tab==="mesh"?"":" table-view")+'"')+'>'+'<div class="shell">'+navigation+'<div class="workspace">'+'<header><div class="brand">'+'<div>' +'<p class="subtitle">Matter &amp; Thread</p><h1>Engelsoft ThreadWatch</h1>'+tr('</div></div><div class="actions"><span class="meta">Stand: ','</div></div><div class="actions"><span class="meta">Updated: ')+esc(stamp(d?.updated_at))+'</span><span class="scan-status" id="scan-status" role="status"></span><button class="button" id="export" '+(!d?"disabled":"")+tr(' aria-label="JSON exportieren"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>JSON exportieren</button><button class="button primary" id="refresh" aria-label="Aktualisieren"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>Aktualisieren</button></div></header>',' aria-label="Export JSON"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Export JSON</button><button class="button primary" id="refresh" aria-label="Refresh"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>Refresh</button></div></header>')+
+    const markup='<style>'+styles+diagnosticStyles+visualStyles+'</style><main'+(' class="engelsoft '+mode+(this.tab==="mesh"?"":" table-view")+'"')+'>'+'<div class="shell">'+navigation+'<div class="workspace">'+'<header><div class="brand">'+'<div>' +'<p class="subtitle">Matter &amp; Thread</p><h1>Engelsoft ThreadWatch</h1>'+tr('</div></div><div class="actions"><span class="meta">Stand: ','</div></div><div class="actions"><span class="meta">Updated: ')+esc(stamp(d?.updated_at))+'</span><span class="scan-status" id="scan-status" role="status"></span><button class="button" id="export" '+(!d?"disabled":"")+tr(' aria-label="JSON exportieren"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>JSON exportieren</button><button class="button primary" id="refresh" aria-label="Aktualisieren"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>Aktualisieren</button></div></header>',' aria-label="Export JSON"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Export JSON</button><button class="button primary" id="refresh" aria-label="Refresh"><svg class="action-icon" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>Refresh</button></div></header>')+
     (this.error?'<div class="notice error" role="alert">'+esc(this.error)+(d?tr(" · Letzter bekannter Stand bleibt sichtbar."," · Last known snapshot remains visible."):"")+'</div>':'')+
-    (!d?empty(tr("Diagnosedaten werden geladen …","Loading diagnostics …")):this.tab==="mesh"?this.mesh():this.tab==="thread"?this.thread():this.history())+
-    '<p class="footer">ThreadWatch '+esc(d?.version??"0.1.0")+tr(' · Lokale Diagnose. Die Reserve ändert nur die Überwachung. Daten können private Netzwerkadressen und Gerätenamen enthalten.</p>',' · Local diagnostics. Reserve only affects monitoring. Data may contain private network addresses and device names.</p>')+'</div></div><aside class="mesh-hover" id="mesh-hover" role="tooltip" hidden></aside></main>';
+    (!d?empty(tr("Diagnosedaten werden geladen …","Loading diagnostics …")):this.tab==="mesh"?this.mesh():this.tab==="thread"?this.thread():this.tab==="stats"?this.diag.stats():this.history())+
+    '<p class="footer">ThreadWatch '+esc(d?.version??"0.1.0")+tr(' · Lokale Diagnose. Die Reserve ändert nur die Überwachung. Daten können private Netzwerkadressen und Gerätenamen enthalten.</p>',' · Local diagnostics. Reserve only affects monitoring. Data may contain private network addresses and device names.</p>')+'</div></div><aside class="mesh-hover" id="mesh-hover" role="tooltip" hidden></aside><aside class="mesh-hover link-hover" id="link-hover" role="tooltip" hidden></aside></main>';
 
     if(incremental&&root.firstChild){
       const template=document.createElement("template");
@@ -997,6 +1155,7 @@ export class ThreadWatchDashboard extends HTMLElement {
         this.partitionColumn=null;this.render(true);
         root.querySelector('[data-col="'+i+'"]')?.focus();return;
       }
+      if(event.key==="Escape"&&(this.diag.selected||this.diag.link)){this.diag.action("close");return;}
       if(event.key==="Escape"){this.classList.remove("expanded");this.hideDeviceHover();if(this.reserveOpen){event.preventDefault();this.setReservePopover(false,true);}}
     };
     root.querySelectorAll("[data-reserve-id]").forEach(button=>button.onclick=()=>{
@@ -1029,7 +1188,7 @@ export class ThreadWatchDashboard extends HTMLElement {
         this.changeReserve(id,true);
       };
     }
-    root.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{this.reserveOpen=false;if(this.frames)this.exitTimeline();this.tab=b.dataset.tab;this.render();});
+    root.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{this.reserveOpen=false;if(this.frames)this.exitTimeline();if(this.demo)this.visual.action("demo");this.tab=b.dataset.tab;this.diag.link=this.diag.selected=null;this.diag.eventId=null;this.render();if(this.tab==="stats")this.diag.load();});
     root.querySelectorAll("[data-mesh-node]").forEach(button=>{
       const key=button.dataset.meshNode;
       button.onpointerenter=event=>{
@@ -1037,7 +1196,8 @@ export class ThreadWatchDashboard extends HTMLElement {
       };
       button.onfocus=()=>{if(button.matches(":focus-visible"))this.highlightLinks(key);};
       button.onpointerleave=button.onblur=()=>{if(this.hoverKey===key)this.highlightLinks(null);};
-      button.onclick=()=>{
+      button.onclick=event=>{
+        if(event.shiftKey||this.diag.selected||this.diag.link){this.diag.selected=key;this.diag.link=null;this.render();return;}
         const opening=this.meshSelected!==key;
         if(this.reserveOpen)this.setReservePopover(false);
         this.hideDeviceHover();
@@ -1045,12 +1205,14 @@ export class ThreadWatchDashboard extends HTMLElement {
           this.meshSelected=key;
           button.setAttribute("aria-pressed","true");
           this.showDeviceHover();
+          const id=this.meshGraph.nodes.get(key)?.device?.id;
+          if(id&&!this.demo&&!this.replay)this.detailRequest?.(id);
         }
         this.highlightLinks(button.matches(":hover")?key:null);
       };
       button.ondblclick=()=>{
         const id=this.meshGraph.nodes.get(key)?.device?.id;
-        if(this.replay||!id)return;
+        if(this.demo||this.replay||!id)return;
         this.hideDeviceHover();
         window.open("/config/devices/device/"+encodeURIComponent(id),"_blank","noopener");
       };
@@ -1060,8 +1222,9 @@ export class ThreadWatchDashboard extends HTMLElement {
       if(key==="issues"||key==="score")this.panel=this.panel===key?null:key;
       else{
         this.panel=null;
+        this.diag.group="";
         this.status=this.status===key?"all":key;
-        if(key==="all")this.filter="";
+        if(key==="all"){this.filter="";this.diag.group="";this.diag.mode="network";this.diag.failed=null;}
       }
       this.meshSelected=null;
       this.render();
@@ -1069,6 +1232,11 @@ export class ThreadWatchDashboard extends HTMLElement {
       root.querySelector('[data-filter-mesh="'+key+'"]')?.focus({preventScroll:true});
     });
     this.meshResize?.disconnect();
+    root.querySelectorAll(".scope-chip").forEach(chip=>chip.onclick=()=>{
+      this.filter=this.filter===chip.dataset.scope?"":chip.dataset.scope;
+      this.status="all";this.panel=null;this.meshSelected=null;
+      this.hideDeviceHover();this.render(true);
+    });
     this.bindTools(root);
     this.bindPartitions(root);
     const viewport=root.querySelector(".mesh-scroll");
@@ -1080,14 +1248,20 @@ export class ThreadWatchDashboard extends HTMLElement {
       this.meshResize.observe(viewport);
     }
     const meshCanvas=root.querySelector(".mesh-stage canvas");
-    if(meshCanvas)meshCanvas.onpointermove=event=>{
-      const title=linkTitle(this.meshGraph,event.offsetX,event.offsetY);
-      if(meshCanvas.title!==title){
-        meshCanvas.title=title;
-        meshCanvas.style.cursor=title?"help":"default";
-      }
-    };
-    if(meshPosition)root.querySelector(".mesh-scroll")?.scrollTo(...meshPosition);
+    if(meshCanvas){
+      this.bindLinkHover(meshCanvas,viewport);
+      meshCanvas.onclick=event=>{
+        if(this.diag.panned&&event.pointerType!=="touch"){this.diag.panned=false;return;}
+        const edge=linkAt(this.meshGraph,event.offsetX,event.offsetY);
+        if(!edge&&!this.diag.link&&!this.diag.selected&&!this.meshSelected)return;
+        this.diag.link=edge?.key;
+        this.diag.selected=null;
+        this.render();
+      };
+    }
+    this.diag.bind(root);
+    this.visual.bind(root);
+    if(meshPosition&&!this.visual.wall)root.querySelector(".mesh-scroll")?.scrollTo(...meshPosition);
     root.getElementById("refresh").onclick=()=>this.dispatchEvent(new CustomEvent("refresh"));
     root.getElementById("export").onclick=()=>{if(!this.data)return;const u=URL.createObjectURL(new Blob([JSON.stringify(this.data,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=u;a.download="threadwatch-"+new Date().toISOString().slice(0,10)+".json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
     const filter=root.getElementById("filter"),status=root.getElementById("status");
@@ -1095,9 +1269,15 @@ export class ThreadWatchDashboard extends HTMLElement {
     if(filter)filter.oninput=()=>{
       const pos=filter.selectionStart;
       this.filter=filter.value;this.meshSelected=null;this.render();
+      if(this.filter)this.shadowRoot.querySelector(".pulse-search")?.scrollIntoView({block:"nearest",inline:"center"});
       const next=root.getElementById("filter");next.focus({preventScroll:true});next.setSelectionRange(pos,pos);
     };
-    if(status)status.onchange=()=>{this.status=status.value;this.panel=null;this.meshSelected=null;this.render();};
+    if(status)status.onchange=()=>{
+      this.diag.group=status.value.startsWith("group:")?status.value.slice(6):"";
+      this.status=this.diag.group?"all":status.value;
+      this.panel=null;this.meshSelected=null;
+      this.render();
+    };
     const range=root.getElementById("range");if(range)range.onchange=()=>{this.range=range.value;this.render();};
     root.querySelectorAll("details[data-key]").forEach(x=>{if(detailState.has(x.dataset.key))x.open=detailState.get(x.dataset.key);});
     root.querySelectorAll(".table-wrap").forEach((x,i)=>{if(scrolls[i]){x.scrollLeft=scrolls[i][0];x.scrollTop=scrolls[i][1];}});

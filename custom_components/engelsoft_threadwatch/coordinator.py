@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from datetime import timedelta
 import logging
 import time
+import zlib
 
 from homeassistant.components import persistent_notification, zeroconf
 from homeassistant.const import EVENT_CALL_SERVICE
@@ -19,7 +20,12 @@ from .const import DEFAULTS, DOMAIN, EVENT_ALERT, TITLE, UPDATE_SECONDS, VERSION
 from .thread_links import attach_thread_links, current_report, fallback_sample, read_thread_samples
 from .reserve import ReserveRoster
 from .timeline import battery_level, confirmed_routers, historical_routers, record
+from .partitions import PartitionTracker
+from .border_activity import BorderActivity
+from .efficient import History, priority_ids
 from .radio_history import device_sample
+from .statistics import Statistics
+from .activity import Activity, cached_details
 from .background import ScanLoop, display_snapshot, clean_cached_snapshot, LEGACY_APP_EVENTS
 from .threadwatch_common import SCHEMA_VERSION
 from .threadwatch_common.discovery import Discovery
@@ -29,6 +35,21 @@ from .threadwatch_common.engine import (assess, counts, device_status, MAX_EVENT
 _LOGGER = logging.getLogger(__name__)
 CONTROL_DOMAINS = {"switch", "light", "cover", "lock", "fan", "climate", "valve", "number", "select", "button"}
 UNAVAILABLE = {None, "unknown", "unavailable"}
+
+
+def battery_interval(device, attributes, reading):
+    """Return the minimum radio interval for a battery device, in seconds."""
+    role = attributes.get("0/53/1")
+    if reading and reading[3] and (reading[0] or {}).get("role") == role:
+        role = reading[3].get("0/53/1", role)
+    if role in (5, 6):
+        return 0
+    if role == 2:
+        return 3600
+    if (device.get("battery") is not None or device.get("battery_powered")
+            or any(str(path).endswith("/47/12") for path in attributes)):
+        return 1800
+    return 0
 
 
 def list_values(value):
@@ -42,12 +63,17 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         self.settings = {key: entry.options.get(key, entry.data.get(key, default))
                          for key, default in DEFAULTS.items()}
         self.discovery = Discovery()
+        self.border_activity = BorderActivity()
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.frame_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.timeline")
         self.frames = []
         self.router_capable = set()
-        self.history = deque(maxlen=MAX_HISTORY)
+        self.history = History(MAX_HISTORY)
         self.events = deque(maxlen=MAX_EVENTS)
+        self.last_parents = {}
+        self.activity = Activity()
+        self._counter_cache = {}
+        self.statistics = Statistics()
         self.previous_devices = {}
         self.online_since = {}
         self.last_commands = {}
@@ -65,7 +91,25 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         self._next_device_sample = 0
         self._stopping = False
         self._thread_reads = {}
+        self._attempts = {}
         self._scanner = ScanLoop(self._async_scan)
+        self._scanner.on_finish = self._publish_scan
+        self._panel_listeners = set()
+        self._groups = None
+        self._registry_unsubs = []
+        self._mesh_key = None
+        self._last_frame_key = None
+        self._mesh = {}
+        self._priority_until = {}
+        self._detail_until = {}
+        self.partitions = PartitionTracker()
+        self._partition_batch = None
+        self._force_full = True
+        self._details = set()
+        self._active_full = True
+        self._next_full = 0
+        self._save_pending = False
+        self.performance = defaultdict(int)
         self._scan_task = None
         self._last_scan = None
         self._last_radio_success = None
@@ -92,6 +136,8 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                 attributes = node.node_data.attributes if node else {}
             except (MissingNode, AttributeError, KeyError, RuntimeError, ValueError):
                 continue
+            if isinstance(attributes, dict):
+                device["diagnostics"] = cached_details(attributes)
             if isinstance(attributes, dict) and any(
                 path.startswith("0/53/") for path in attributes if isinstance(path, str)
             ):
@@ -104,20 +150,69 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             return
         # Do not actively query benched devices. HA availability is still
         # observed, to mark reachable devices in the reserve list.
-        sources = self._thread_sources([
-            d for d in self._devices() if d["id"] not in self.reserve.entries
-        ])
-        self._thread_reads, self._scan_counts = await read_thread_samples(
-            sources, self._thread_reads, lambda device_id: device_id in self.reserve.entries, utc_now
+        started = time.monotonic()
+        self._priority_until = {k: v for k, v in self._priority_until.items() if v > started}
+        self._detail_until = {k: v for k, v in self._detail_until.items() if v > started}
+        full = self._force_full or started + 0.1 >= self._next_full
+        self._force_full = False
+        details, self._details = self._details, set()
+        self._active_full = full
+        priority = priority_ids((self.data or {}).get("devices", [])) | set(self._priority_until)
+        active = {d["id"]: d for d in self._devices() if d["id"] not in self.reserve.entries}
+        sources = {}
+        for device_id, source in self._thread_sources(active.values()).items():
+            client, node, attributes = source
+            key = (client, node.node_id)
+            interval = battery_interval(active[device_id], attributes, self._thread_reads.get(key))
+            if interval:
+                delay = 900 if device_id in priority else interval
+                last = self._attempts.get(key)
+                if last and started < last[0] + delay:
+                    continue
+            elif not full and device_id not in (details or priority):
+                continue
+            sources[device_id] = source
+        if not full and not sources:
+            return False
+        self._publish_scan()
+        reads, counts_read = await read_thread_samples(
+            sources, self._thread_reads, lambda device_id: device_id in self.reserve.entries, utc_now,
+            on_attempt=self._record_attempt
         )
-        if self._scan_counts["confirmed"]:
+        self._thread_reads.update(reads)
+        self._scan_counts = counts_read
+        if full:
+            self._next_full = started + 180
+            self._partition_batch = {device_id for device_id, (client, node, _) in sources.items()
+                                     if reads.get((client, node.node_id), (None, None))[1] is not None}
+        self.performance["full_scans" if full else "targeted_scans"] += 1
+        self.performance["reads"] += counts_read["attempted"]
+        self.performance["confirmed"] += counts_read["confirmed"]
+        self.performance["last_scan_ms"] = round((time.monotonic() - started) * 1000)
+        if counts_read["confirmed"]:
             self._last_radio_success = utc_now()
+        return True
+
+    def _record_attempt(self, key):
+        self._attempts[key] = (time.monotonic(), int(time.time()))
 
     async def _async_scan(self):
-        await self._read_thread_links()
-        self._first_scan_complete = True
-        self._last_scan = utc_now()
-        await self.async_refresh()
+        if await self._read_thread_links():
+            self._first_scan_complete = True
+            self._last_scan = utc_now()
+            await self.async_refresh()
+
+    @callback
+    def _publish_scan(self):
+        for listener in tuple(self._panel_listeners):
+            try:
+                listener()
+            except Exception:
+                _LOGGER.exception("Unable to notify ThreadWatch panel")
+
+    @callback
+    def _invalidate_registry(self, event):
+        self._groups = None
 
     @callback
     def async_start_scanning(self):
@@ -130,6 +225,33 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
     @callback
     def async_request_scan(self):
         if not self._stopping:
+            if self._scanner.running and not self._active_full:
+                self._force_full = True
+                self._scanner.wake.set()
+            elif not self._scanner.running:
+                self._force_full = True
+                self._scanner.request()
+
+    @callback
+    def async_detail(self, device_id):
+        """Use a fresh cached measurement, otherwise wake the same scan loop."""
+        if self._stopping or self._scanner.running or device_id in self.reserve.entries:
+            return
+        device = next((x for x in self.data["devices"] if x["id"] == device_id), None)
+        if not device or device["status"] == "offline":
+            return
+        source = self._thread_sources([device]).get(device_id)
+        if source:
+            client, node, _ = source
+            if device.get("radio_interval", 0) > 180:
+                return
+            reading = self._thread_reads.get((client, node.node_id))
+            if reading and reading[1] and time.monotonic() - reading[1] < 60:
+                return
+            if self._detail_until.get(device_id, 0) > time.monotonic():
+                return
+            self._details.add(device_id)
+            self._detail_until[device_id] = time.monotonic() + 60
             self._scanner.request()
 
     @callback
@@ -141,15 +263,29 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         result["scan"] = {
             "running": self._scanner.busy, "last_finished": self._last_scan,
             "last_success": self._last_radio_success, "counts": self._scan_counts,
-            "error": self._scanner.error, "interval_seconds": self._scanner.interval,
+            "error": self._scanner.error, "interval_seconds": 180, "priority_seconds": self._scanner.interval,
         }
         return result
 
     async def async_start(self):
+        if self.settings["passive_routes"]:
+            await self.border_activity.start(self.hass)
+        for event_type in ("entity_registry_updated", "device_registry_updated",
+                           "area_registry_updated", "floor_registry_updated"):
+            self._registry_unsubs.append(self.hass.bus.async_listen(event_type, self._invalidate_registry))
         migrate_roles = True
         try:
             saved = await self.store.async_load() or {}
-            self.history.extend(saved.get("history", []))
+            archived = saved.get("hours")
+            if isinstance(archived, dict):
+                self.statistics.hours = {k: v for k, v in archived.items()
+                                         if k.isdecimal() and isinstance(v, dict)
+                                         and isinstance(v.get("devices"), dict)
+                                         and isinstance(v.get("borders"), dict) and "start" in v}
+            try:
+                self.history = await self.hass.async_add_executor_job(History, MAX_HISTORY, saved)
+            except (ValueError, TypeError, zlib.error):
+                _LOGGER.warning("Unable to load previous radio history")
             self.events.extend(event for event in saved.get("events", [])
                                if event.get("kind") not in LEGACY_APP_EVENTS)
             self.reserve = ReserveRoster(saved.get("reserve"))
@@ -160,13 +296,13 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             if isinstance(cached, dict) and cached.get("schema_version") == SCHEMA_VERSION:
                 self._startup_snapshot = self._last_snapshot = clean_cached_snapshot(cached)
             self._last_radio_success = saved.get("last_radio_success")
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, OSError, KeyError, IndexError):
             _LOGGER.warning("Unable to load previous ThreadWatch history; starting fresh")
         try:
             self.frames = await self.frame_store.async_load() or []
             if migrate_roles and self.frames:
                 self.router_capable.update(await self.hass.async_add_executor_job(historical_routers, self.frames))
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, OSError, KeyError, IndexError):
             _LOGGER.warning("Unable to load previous mesh timeline")
         try:
             await self.discovery.start(await zeroconf.async_get_async_instance(self.hass))
@@ -177,6 +313,10 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
 
     async def async_stop(self):
         self._stopping = True
+        self.border_activity.close()
+        for unsubscribe in self._registry_unsubs:
+            unsubscribe()
+        self._publish_scan()
         if self._entity_unsub:
             self._entity_unsub()
         if self._service_unsub:
@@ -189,11 +329,21 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             await asyncio.gather(self._refresh_task, return_exceptions=True)
         await self.async_shutdown()
         await self.discovery.stop()
-        await self.store.async_save(self._stored())
+        await self._save_now()
         await self.frame_store.async_save(self.frames)
 
+    async def _save_now(self):
+        self.performance["store_requests"] += 1
+        await self.store.async_save(self._stored())
+        self._save_pending = False
+
+    def _checkpoint(self):
+        self._save_pending = False
+        self.performance["store_requests"] += 1
+        return self._stored()
+
     def _stored(self):
-        return {"router_capable": sorted(self.router_capable), "history": list(self.history), "events": list(self.events),
+        return {"hours": self.statistics.snapshot(), "router_capable": sorted(self.router_capable), **self.history.dump(), "events": list(self.events),
                 "reserve": self.reserve.entries, "snapshot": self._last_snapshot,
                 "last_radio_success": self._last_radio_success}
 
@@ -209,12 +359,13 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                 device["thread"] = previous["thread"]
             if self.reserve.set(device, reserve):
                 self.previous_devices.pop(device_id, None)
+                self.last_parents.pop(device_id, None)
                 self.last_commands.pop(device_id, None)
                 self.correlations.pop(device_id, None)
                 self._last_hops = {k: v for k, v in self._last_hops.items() if k[0] != device_id}
                 self._event("reserve_enter" if reserve else "reserve_exit", "info",
                             device["name"], "Auf die Auswechselbank" if reserve else "Wieder im Einsatz", device_id)
-                await self.store.async_save(self._stored())
+                await self._save_now()
             await self.async_refresh()
             if not reserve:
                 self.async_request_scan()
@@ -229,6 +380,11 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         ids = {self.entity_to_device[e] for e in list_values(target.get("entity_id")) if e in self.entity_to_device}
         ids.update(d for d in list_values(target.get("device_id")) if d in self.previous_devices)
         for device_id in ids:
+            if device_id in self.reserve.entries:
+                continue
+            entities = [e for e in list_values(target.get("entity_id"))
+                        if self.entity_to_device.get(e) == device_id]
+            self.activity.command(device_id, entities, data.get("service"), getattr(event.context, "id", None))
             self.last_commands[device_id] = (time.monotonic(), f"{data.get('domain')}.{data.get('service')}")
 
     @callback
@@ -239,6 +395,10 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         new = event.data.get("new_state")
         old_value = old.state if old else None
         new_value = new.state if new else None
+        entity = event.data.get("entity_id")
+        device = self.entity_to_device.get(entity)
+        if device and device not in self.reserve.entries and new and new_value not in UNAVAILABLE:
+            self.activity.change(device, entity, new_value, getattr(event.context, "id", None))
         if (old_value in UNAVAILABLE or new_value in UNAVAILABLE) and old_value != new_value:
             if not self._refresh_task or self._refresh_task.done():
                 self._refresh_task = self.hass.async_create_task(self.async_request_refresh())
@@ -249,25 +409,28 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         devreg = dr.async_get(self.hass)
         areas = ar.async_get(self.hass)
         floors = fr.async_get(self.hass)
-        groups = defaultdict(list)
-        mapping = {}
-        matter_entries = {entry.entry_id for entry in self.hass.config_entries.async_entries("matter")}
-        for device in devreg.devices.values():
-            if matter_entries.intersection(device.config_entries):
-                groups[device.id]  # include devices with no enabled entities (unknown)
-        for entity in registry.entities.values():
-            if entity.platform != "matter" or entity.disabled_by is not None:
-                continue
-            device_id = entity.device_id or entity.entity_id
-            groups[device_id].append(entity.entity_id)
-            mapping[entity.entity_id] = device_id
-        if set(mapping) != set(self.entity_to_device):
-            if self._entity_unsub:
-                self._entity_unsub()
-                self._entity_unsub = None
-            if mapping:
-                self._entity_unsub = async_track_state_change_event(self.hass, list(mapping), self._state_changed)
-        self.entity_to_device = mapping
+        if self._groups is None:
+            groups = defaultdict(list)
+            mapping = {}
+            for entry in self.hass.config_entries.async_entries("matter"):
+                for device in dr.async_entries_for_config_entry(devreg, entry.entry_id):
+                    groups.setdefault(device.id, [])  # Include devices without enabled entities.
+            for entity in registry.entities.values():
+                if entity.platform != "matter" or entity.disabled_by is not None:
+                    continue
+                device_id = entity.device_id or entity.entity_id
+                groups[device_id].append(entity.entity_id)
+                mapping[entity.entity_id] = device_id
+            if set(mapping) != set(self.entity_to_device):
+                if self._entity_unsub:
+                    self._entity_unsub()
+                    self._entity_unsub = None
+                if mapping:
+                    self._entity_unsub = async_track_state_change_event(self.hass, list(mapping), self._state_changed)
+            self.entity_to_device = mapping
+            self._groups = groups
+            self.performance["registry_builds"] += 1
+        groups = self._groups
         devices = []
         for device_id, entity_ids in groups.items():
             device = devreg.async_get(device_id)
@@ -279,6 +442,9 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             devices.append({
                 "id": device_id, "name": (device.name_by_user or device.name or device_id) if device else device_id,
                 "battery": battery_level(states),
+                "battery_powered": any(s and s.attributes.get("device_class") == "battery"
+                                       and s.attributes.get("unit_of_measurement") == "%" for s in states),
+                "firmware": getattr(device, "sw_version", None),
                 "manufacturer": device.manufacturer if device else None,
                 "area": area.name if area else None,
                 "floor": floor.name if floor else None,
@@ -294,6 +460,9 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         event = {"time": utc_now(), "kind": kind, "level": level, "subject": subject, "detail": detail}
         if device_id:
             event["device_id"] = device_id
+        if kind == "availability" and device_id in self.last_parents:
+            event["parent_key"], event["parent"], event["parent_device"] = self.last_parents[device_id]
+        self.statistics.event(event)
         self.events.append(event)
         if level == "warning":
             if kind != "after_command":
@@ -318,6 +487,7 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                 old = self._last_hops.get(key)
                 self._last_hops[key] = (rid, label)
                 if old and old[0] != rid:
+                    self._priority_until[device["id"]] = time.monotonic() + 300
                     kind = "Parent" if destination == "parent" else f"Next Hop zu Router {destination}"
                     self._event("hop_change", "info", device["name"],
                                 f"{kind}: {old[1]} ({old[0]}) -> {label} ({rid})", device["id"])
@@ -346,6 +516,21 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                              for key, status in current.items() if status == "online"}
         for device in devices:
             device["online_since"] = self.online_since.get(device["id"])
+        self.last_parents = {k: v for k, v in self.last_parents.items() if k in current}
+        routers = {(t.get("mesh_scope"), t["router"]): d["id"] for d in devices
+                   if (t := d.get("thread")) and t.get("router") is not None
+                   and t.get("role_confirmed")}
+        for device in devices:
+            thread = device.get("thread") or {}
+            if thread.get("read_at") and not thread.get("unconfirmed") and device["status"] == "online":
+                parent = thread.get("parent_router")
+                if parent is not None and thread.get("mesh_scope"):
+                    scope = thread["mesh_scope"]
+                    self.last_parents[device["id"]] = (
+                        f"{scope}:{parent}", thread.get("parent"), routers.get((scope, parent))
+                    )
+                else:
+                    self.last_parents.pop(device["id"], None)
         self.previous_devices = current
         self.last_commands = {k: v for k, v in self.last_commands.items() if k in current and now - v[0] <= 120}
         self.correlations = {k: v for k, v in self.correlations.items() if k in current and now < v["expires"]}
@@ -395,6 +580,9 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         keys = {(client, node.node_id) for client, node, _ in sources.values()}
         self._thread_reads = {key: value for key, value in self._thread_reads.items()
                               if key in keys}
+        self._attempts = {key: value for key, value in self._attempts.items() if key in keys}
+        by_id = {d["id"]: d for d in devices}
+        direct_partitions = set()
         confirmed_roles = set()
         confirmed_endpoints = set()
         unconfirmed = set()
@@ -404,7 +592,14 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             if not node.available:
                 reading = fallback_sample(attributes, reading)
                 self._thread_reads[key] = reading
-            report, stamp, stale = current_report(attributes, reading, time.monotonic())
+            device = by_id[device_id]
+            interval = battery_interval(device, attributes, reading)
+            device["radio_interval"] = interval or 180
+            device["radio_valid_for"] = (interval or 180) + 120
+            if key in self._attempts:
+                device["last_attempt"] = self._attempts[key][1]
+            report, stamp, stale = current_report(attributes, reading, time.monotonic(),
+                                                  device["radio_valid_for"])
             if reading and not stale and stamp is None:
                 self._thread_reads.pop(key, None)
             if stale or not stamp:
@@ -413,11 +608,28 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
                 confirmed_roles.add(device_id)
             elif reading and reading[3].get("0/53/1") in (2, 3, 4):
                 confirmed_endpoints.add(device_id)
+            if (stamp and not stale and reading and report and report.get("network") is not None
+                    and report.get("partition") is not None and reading[3]
+                    and reading[3].get("0/53/4") == report["network"]
+                    and reading[3].get("0/53/9") == report["partition"]):
+                direct_partitions.add(device_id)
             if report:
                 report["unconfirmed"] = stale or not stamp
                 reports[device_id] = report
                 report_times[device_id] = stamp
-        attach_thread_links(devices, reports, discovery["services"])
+        key = (reports, [(x["id"], x["name"], x["area"], x["status"]) for x in devices],
+               [(x["id"], x["name"], x.get("metadata")) for x in discovery["services"] if x["kind"] == "border_router"])
+        mesh_changed = self._mesh_key != key
+        if mesh_changed:
+            attach_thread_links(devices, {k: dict(v) for k, v in reports.items()}, discovery["services"])
+            self._mesh_key = key
+            self._mesh = {x["id"]: dict(x["thread"]) for x in devices if "thread" in x}
+            self.performance["mesh_builds"] += 1
+        else:
+            self.performance["mesh_hits"] += 1
+            for device in devices:
+                if device["id"] in self._mesh:
+                    device["thread"] = dict(self._mesh[device["id"]])
         self.router_capable.update(confirmed_roles)
         for device in devices:
             device["router_capable"] = device["id"] in self.router_capable
@@ -430,8 +642,25 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
         active_devices, reserve_devices, _ = self.reserve.apply(devices)
         if old_waiting != {key: value["waiting"] for key, value in self.reserve.entries.items()}:
             # Remember an offline observation across restarts.
-            await self.store.async_save(self._stored())
+            await self._save_now()
+        batch, self._partition_batch = self._partition_batch, None
+        partitions = self.partitions.update(active_devices, direct_partitions, batch,
+                                             time.monotonic(), self._event)
+        current_counters = {}
+        for device in active_devices:
+            key = device["id"]
+            device["activity"] = self.activity.summary(key)
+            counters = device.get("diagnostics", {})
+            previous = self._counter_cache.get(key, {})
+            for field in ("reboots", "detached", "attach", "changes"):
+                if field in counters and field in previous and counters[field] > previous[field]:
+                    self._event("counter", "info", device["name"],
+                                f"{field} · {previous[field]} → {counters[field]}", key)
+            current_counters[key] = counters
+        self._counter_cache = current_counters
         self._observe_devices(active_devices)
+        channels = {attrs.get("0/53/0") for _, _, attrs in sources.values()
+                    if type(attrs.get("0/53/0")) is int and 11 <= attrs["0/53/0"] <= 26}
         wifi = parse_channels(self.settings["wifi_channels"], 1, 13)
         thread = parse_channels(self.settings["thread_channels"], 11, 26)
         zigbee = parse_channels(self.settings["zigbee_channels"], 11, 26)
@@ -441,10 +670,20 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             list(self.correlations.values()))
         self._alerts(health["findings"])
         self._observe_links(active_devices)
+        priority = priority_ids(active_devices) | set(self._priority_until)
+        for device in active_devices:
+            if "last_attempt" not in device or device["status"] == "offline":
+                continue
+            interval = device["radio_interval"]
+            if device["id"] in priority:
+                interval = 900 if interval > 180 else 60
+            device["next_attempt"] = device["last_attempt"] + interval
         totals = counts(active_devices, discovery)
         totals.update(devices=len(devices), active=len(active_devices), reserve=len(reserve_devices))
         now = utc_now()
-        if time.monotonic() - self._last_sample >= 25 or not self.history:
+        radio = {"wifi": wifi, "thread": thread, "zigbee": zigbee, "overlaps": overlaps,
+                 "detected": sorted(channels)}
+        if time.monotonic() - self._last_sample >= 25 or not self.history.rows:
             sample = {"time": now, "score": health["score"], "offline": totals["offline"],
                       "border_routers": totals["border_routers"]}
             # Keep the frequent dashboard snapshots small. Capture fresh radio samples
@@ -455,18 +694,24 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             ):
                 sample["devices"] = {x["id"]: self._device_sample(x) for x in active_devices}
                 self._next_device_sample = time.monotonic() + 120
-            self.history.append(sample)
+            self.statistics.observe(active_devices, discovery["services"], radio, self._first_scan_complete)
+            await self.history.append(sample, self.hass.async_add_executor_job)
             self._last_sample = time.monotonic()
         snapshot = {"schema_version": SCHEMA_VERSION, "source": "integration", "updated_at": now, "version": VERSION,
-                "devices": devices, "discovery": discovery, "counts": totals,
-                "health": health, "events": list(self.events), "history": list(self.history),
-                "radio": {"wifi": wifi, "thread": thread, "zigbee": zigbee, "overlaps": overlaps}}
+                "devices": devices, "discovery": discovery, "counts": totals, "partitions": partitions,
+                "health": health, "events": list(self.events), "history": list(self.history.rows),
+                "radio": radio, "settled": self.statistics.settled}
         # Keep the previous full snapshot during the restart warm-up, without
         # duplicating the potentially large event and history buffers on disk.
         if not self._startup_snapshot or (self._first_scan_complete and discovery["status"] != "starting"):
             if self._first_scan_complete and discovery["status"] != "starting":
                 try:
-                    frames = await self.hass.async_add_executor_job(record, self.frames, snapshot)
+                    frame_key = (frozenset(self.reserve.entries), frozenset(self.router_capable), partitions)
+                    frames = self.frames
+                    if (mesh_changed or self._last_frame_key != frame_key or not frames
+                            or time.time() - frames[-1]["ts"] >= 300):
+                        frames = await self.hass.async_add_executor_job(record, self.frames, snapshot)
+                        self._last_frame_key = frame_key
                     if frames != self.frames:
                         self.frames = frames
                         self.frame_store.async_delay_save(lambda: self.frames, 10)
@@ -475,5 +720,12 @@ class ThreadWatchCoordinator(DataUpdateCoordinator):
             self._last_snapshot = {k: v for k, v in snapshot.items() if k not in ("history", "events")}
             if self._first_scan_complete:
                 self._startup_snapshot = None
-        self.store.async_delay_save(self._stored, 10)
+        if not self._save_pending:
+            self._save_pending = True
+            self.store.async_delay_save(self._checkpoint, 300)
+        # Activity is live and ephemeral. Keep it out of the replay and disk cache.
+        if self.settings["passive_routes"]:
+            services = await self.border_activity.update(
+                self.hass, discovery["services"], sources, self.reserve.entries)
+            snapshot["discovery"] = {**discovery, "services": services}
         return snapshot

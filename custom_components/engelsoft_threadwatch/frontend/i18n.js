@@ -1,12 +1,13 @@
-// Home Assistant language; English fallback for non-German locales.
+import {translate} from "./locales.js?v=0.1.55";
 let language="de";
 export function setLanguage(value){
-  const next=String(value||"de").toLowerCase().startsWith("de")?"de":"en";
+  const code=String(value||"de").toLowerCase().split(/[-_]/)[0];
+  const next=["de","fr","it","es","nl"].includes(code)?code:"en";
   if(next===language)return false;
   language=next;return true;
 }
-export const tr=(de,en)=>language==="de"?de:en;
-export const locale=()=>language==="de"?"de-DE":"en-GB";
+export const tr=(de,en)=>language==="de"?de:translate(en,language);
+export const locale=()=>language==="en"?"en-GB":language;
 
 const diagnostics = {
   "Matter-Gerät nicht verfügbar": "Matter device unavailable",
@@ -36,6 +37,7 @@ const diagnostics = {
 };
 export function diagnosticText(value){
   if(language==="de"||typeof value!=="string")return value;
+  if(value==="Mindestens 3 Leader-Wechsel in einer Stunde")return "At least 3 Leader changes in one hour";
   if(Object.hasOwn(diagnostics,value))return diagnostics[value];
   // Findings are stored as a title/detail pair and the command event has a fixed suffix.
   const parts=value.split(/ [–-] /);

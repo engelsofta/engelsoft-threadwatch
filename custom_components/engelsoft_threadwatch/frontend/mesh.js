@@ -1,4 +1,4 @@
-import {tr, locale} from "./i18n.js?v=0.1.45";
+import {tr, locale} from "./i18n.js?v=0.1.55";
 /** Layout and drawing for the observed Thread topology. */
 function radioKey(network, address) {
   return network && address ? `radio:${network}:${address}`.toLowerCase() : null;
@@ -315,7 +315,7 @@ export function connectionChanges(previous, current, now) {
   return changes;
 }
 
-function layoutBadges(graph) {
+export function layoutBadges(graph) {
   const occupied = [];
   const ports = new Map();
   const edges = graph.lines.sort((a,b)=>observationOrder[b.kind]-observationOrder[a.kind]);
@@ -325,7 +325,7 @@ function layoutBadges(graph) {
     const same = from.column===to.column;
     let side = from.x<to.x ? 1 : -1;
     if (same) {
-      side = from.column===2 ? -1 : 1;
+      side = graph.manual?(from.x>graph.width/2?-1:1):(from.column===2?-1:1);
     }
     const endSide = same ? side : -side;
     const port = (node,direction,peer)=>{
@@ -347,17 +347,17 @@ function layoutBadges(graph) {
   for (const edge of edges) {
     const from=graph.nodes.get(edge.from);
     const to=graph.nodes.get(edge.to);
-    const same=from.column===to.column;
+    const same=graph.manual?Math.abs(from.x-to.x)<300:from.column===to.column;
     const side=edge.side;
     const startX=from.x+side*(from.dual?144:122);
     const endX=to.x+(same?side:-side)*(to.dual?144:122);
     const startY=from.y+edge.ends[0].offset;
     const endY=to.y+edge.ends[1].offset;
     // Keep each reading in its own link corridor, directly on the curve.
-    const x=Math.round((from.x+graph.centers[from.column+side])/2);
+    const x=Math.round(graph.manual?Math.max(52,Math.min(graph.width-52,(startX+endX)/2+(same?side*90:0))):(from.x+graph.centers[from.column+side])/2);
     const idealY=(startY+endY)/2;
     let y=idealY;
-    for(let step=1;y<48 || occupied.some(box=>box.x===x && Math.abs(box.y-y)<30);step++){
+    for(let step=1;y<48 || occupied.some(box=>Math.abs(box.x-x)<100 && Math.abs(box.y-y)<30) || (graph.manual && [...graph.nodes.values()].some(n=>Math.abs(n.x-x)<195 && Math.abs(n.y-y)<53));step++){
       y=idealY+(step%2?1:-1)*Math.ceil(step/2)*15;
     }
     occupied.push({x,y});
@@ -378,34 +378,41 @@ function layoutBadges(graph) {
     const historical=edge.directions.some(d=>graph.nodes.get(d.from)?.device?.thread?.unconfirmed);
     const text=edge.lqi==null && rssi==null ? tr("Keine Messwerte","No measurements") :
       `LQI ${edge.lqi??"—"} · ${rssi??"—"} dBm`;
-    const details=[];
+    const readings=[];
+    const types=kinds();
     const name=node=>[node.label,node.device?.area].filter(Boolean).join(" · ");
     for(const direction of edge.directions){
       const source=graph.nodes.get(direction.from);
       const peer=graph.nodes.get(direction.to);
-      if(details.length)details.push("");
-      details.push(name(source)+" → "+name(peer),kinds()[direction.kind]);
-      if(direction.established && direction.kind!=="established")details.push(kinds().established);
+      const labels=[types[direction.kind]];
+      if(direction.established && direction.kind!=="established")labels.push(types.established);
+      const details=[];
       const value=direction.last_rssi??direction.rssi;
-      details.push(tr("Empfang bei ","Reception at ")+name(source)+": LQI "+(direction.lqi??"—")+" · "+(value==null?tr("RSSI unbekannt","RSSI unknown"):value+" dBm"));
       if(direction.last_rssi!=null && direction.rssi!=null)details.push(tr("Durchschnitt: ","Average: ")+direction.rssi+" dBm");
       if(direction.age!=null)details.push(tr("Letzter Frame beim Auslesen vor ","Last frame before reading: ")+direction.age+" s");
       if(source.device?.thread?.unconfirmed)details.push(tr("Zuletzt bekannt, aktuell unbestätigt","Last known, currently unconfirmed"));
       if(source.device?.thread)details.push(source.device.thread.read_at?
         tr("Ausgelesen: ","Read: ")+new Date(source.device.thread.read_at).toLocaleString(locale()):tr("Matter-Cache","Matter cache"));
+      readings.push({source:name(source),peer:name(peer),labels,details,value,lqi:direction.lqi,quality:direction.quality});
     }
-    if (edge.redundant) details.push(tr("Redundante Route · Alternativpfad zum Border Router vorhanden","Redundant route · Alternative path to border router available"));
+    const note=edge.redundant?tr("Redundante Route · Alternativpfad zum Border Router vorhanden","Redundant route · Alternative path to border router available"):"";
+    const titles=readings.map(({source,peer,labels,details,value,lqi})=>[
+      source+" → "+peer,...labels,
+      tr("Empfang bei ","Reception at ")+source+": LQI "+(lqi??"—")+" · "+(value==null?tr("RSSI unbekannt","RSSI unknown"):value+" dBm"),
+      ...details
+    ].join("\n"));
+    if(note)titles.push(note);
     const caption=historical?"◷ "+text:text;
-    edge.badge={x,y,text:caption,width:historical?94:84,title:details.join("\n")};
+    edge.badge={x,y,text:caption,width:historical?94:84,title:titles.join("\n\n"),readings,note};
   }
 }
 
-export function linkTitle(graph,x,y) {
+export function linkAt(graph,x,y) {
   const edges=graph.lines;
   const badge=edges.find(({badge:b})=>Math.abs(x-b.x)<=b.width/2 && Math.abs(y-b.y)<=9);
-  if(badge)return badge.badge.title;
+  if(badge)return badge;
   let nearest=6;
-  let title="";
+  let hit=null;
   for(const edge of edges){
     const {point}=edge.curve;
     let [ax,ay]=point(0);
@@ -414,12 +421,16 @@ export function linkTitle(graph,x,y) {
       const dx=bx-ax,dy=by-ay;
       const t=Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1)));
       const distance=Math.hypot(x-ax-t*dx,y-ay-t*dy);
-      if(distance<nearest){nearest=distance;title=edge.badge.title;}
+      if(distance<nearest){nearest=distance;hit=edge;}
       ax=bx;
       ay=by;
     }
   }
-  return title;
+  return hit;
+}
+
+export function linkTitle(graph,x,y) {
+  return linkAt(graph,x,y)?.badge.title??"";
 }
 
 export function drawTopology(canvas, graph, selected, changes, now, reducedMotion) {
@@ -448,7 +459,8 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
     const progress = (now - Math.max(...edge.directions.map(d=>changes.get(d.key)??-Infinity))) / 3000;
     const changing = progress >= 0 && progress < 1;
     animate ||= changing && !reducedMotion;
-    const color = edge.redundant && edge.quality==="weak" ? colors.redundant : colors[edge.quality==="good"?"good":edge.quality==="medium"?"warn":edge.quality==="weak"?"bad":"mesh-link-muted"];
+    const strength=edge.last_rssi??edge.rssi;
+    const color = graph.signal ? colors[strength==null?"muted":strength<=-90?"bad":strength<=-85?"warn":"good"] : edge.redundant && edge.quality==="weak" ? colors.redundant : colors[edge.quality==="good"?"good":edge.quality==="medium"?"warn":edge.quality==="weak"?"bad":"mesh-link-muted"];
     ctx.save();
     ctx.globalAlpha = active || changing ? 1 : selected ? .13 : edge.kind==="neighbor" ? .48 : .82;
     ctx.strokeStyle = changing ? colors.accent : color;
@@ -464,6 +476,9 @@ export function drawTopology(canvas, graph, selected, changes, now, reducedMotio
       ctx.shadowColor=color;
       ctx.shadowBlur=5;
     }
+    if(graph.signal)ctx.lineWidth=1+(edge.lqi??0);
+    if(graph.focusIds&&!graph.focusIds.has(edge.from)&&!graph.focusIds.has(edge.to)&&edge.kind==="neighbor")ctx.globalAlpha=.12;
+    if(graph.failed===edge.from||graph.failed===edge.to)ctx.globalAlpha=.12;
     ctx.setLineDash(edge.dash);
     ctx.beginPath();
     ctx.moveTo(first[0],first[1]);

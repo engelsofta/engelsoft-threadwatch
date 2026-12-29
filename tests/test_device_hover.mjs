@@ -28,3 +28,8 @@ const summary=deviceHover(node,graph,{history:samples,events:[1,1500].map(m=>({t
 assert.match(summary,/100 %/);
 assert.match(summary,/>1<\/b>Hop-Wechsel/);
 console.log("Border router identity and 24-hour device metrics passed.");
+
+const passive=deviceHover({column:2,label:"Gateway",service:{activity:{state:"exchange",tx:3,rx:2,replies:2,other:1,last:1700000000}}},graph,{});
+assert.match(passive,/R.ckverkehr beobachtet/);
+assert.match(passive,/Davon anderer R.*ckweg.*<b>1<\/b>/);
+assert.doesNotMatch(passive,/undefined|NaN/);

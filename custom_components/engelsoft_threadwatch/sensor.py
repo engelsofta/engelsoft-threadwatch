@@ -1,13 +1,14 @@
 """Diagnostic sensors for HA automation and Recorder."""
 from homeassistant.components.sensor import SensorEntity, SensorEntityDescription, SensorStateClass
-from homeassistant.const import EntityCategory, PERCENTAGE
+from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, TITLE, VERSION
 
 DESCRIPTIONS = (
     SensorEntityDescription(key="score", name="Health score", icon="mdi:heart-pulse",
-        native_unit_of_measurement= PERCENTAGE, state_class=SensorStateClass.MEASUREMENT, entity_category=EntityCategory.DIAGNOSTIC),
+        native_unit_of_measurement=PERCENTAGE, state_class=SensorStateClass.MEASUREMENT, entity_category=EntityCategory.DIAGNOSTIC),
     SensorEntityDescription(key="devices", name="Matter devices", icon="mdi:devices", entity_category=EntityCategory.DIAGNOSTIC),
     SensorEntityDescription(key="reserve", name="Reserve devices", icon="mdi:seat-outline", entity_category=EntityCategory.DIAGNOSTIC),
     SensorEntityDescription(key="online", name="Available Matter devices", icon="mdi:check-network", entity_category=EntityCategory.DIAGNOSTIC),
@@ -34,6 +35,13 @@ class ThreadWatchSensor(CoordinatorEntity, SensorEntity):
         self._attr_unique_id = f"{entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry_id)}, name=TITLE,
             manufacturer="Engelsoft", model="ThreadWatch", sw_version=VERSION)
+
+    @callback
+    def _handle_coordinator_update(self):
+        state = (self.available, self.native_value)
+        if state != getattr(self, "_last_report", None):
+            super()._handle_coordinator_update()
+            self._last_report = state
 
     @property
     def native_value(self):
